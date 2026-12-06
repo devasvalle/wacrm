@@ -25,6 +25,11 @@ services:
     # Host side only — HOST_PORT=8080 publishes the app on :8080.
     ports:
       - '${HOST_PORT:-3000}:3000'
+    # Storage local (passo 5): a pasta de uploads vive fora da
+    # imagem, senão cada rebuild apagaria as mídias e os avatares.
+    # O app usa `./uploads` por padrão (WACRM_UPLOADS_DIR).
+    volumes:
+      - ./uploads:/app/uploads
     restart: unless-stopped
     healthcheck:
       test:

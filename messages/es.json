@@ -13,8 +13,10 @@
     "signIn": "Iniciar sesión",
     "noAccount": "¿No tienes una cuenta?",
     "createAccount": "Crear cuenta",
-    "linkExpired": "Ese enlace expiró. Para restablecer la contraseña, usa “¿Olvidaste tu contraseña?” y pide uno nuevo; si estabas confirmando tu correo, regístrate de nuevo.",
-    "linkInvalid": "No se pudo iniciar sesión con ese enlace. Si estabas confirmando tu correo, es posible que ya esté verificado; inicia sesión abajo. Para restablecer la contraseña, pide un enlace nuevo y ábrelo en el mismo navegador desde el que lo solicitaste."
+    "linkExpired": "Ese enlace expiró. Usa “¿Olvidaste tu contraseña?” para pedir uno nuevo.",
+    "linkInvalid": "No se pudo usar ese enlace. Pide uno nuevo en “¿Olvidaste tu contraseña?”.",
+    "invalidCredentials": "Correo o contraseña inválidos.",
+    "serverUnreachable": "No se pudo conectar con el servidor."
   },
   "Sidebar": {
     "title": "Plantilla de CRM para WhatsApp",
@@ -2032,7 +2034,8 @@
       "signOutEverywhere": "Cerrar sesión en todas partes",
       "signOutFailed": "Error al cerrar sesión: {message}",
       "avatarAlt": "Avatar",
-      "fullNamePlaceholder": "María García"
+      "fullNamePlaceholder": "María García",
+      "emailChangeUnavailable": "El cambio de correo aún no está disponible (falta el proveedor de correo)."
     },
     "appearance": {
       "title": "Apariencia",
@@ -2281,7 +2284,9 @@
     "creating": "Creando cuenta...",
     "submit": "Crear cuenta",
     "haveAccount": "¿Ya tienes una cuenta?",
-    "signIn": "Iniciar sesión"
+    "signIn": "Iniciar sesión",
+    "serverUnreachable": "No se pudo conectar con el servidor.",
+    "signupFailed": "No se pudo crear la cuenta."
   },
   "ForgotPasswordPage": {
     "checkEmailTitle": "Revisa tu correo",
@@ -2292,7 +2297,8 @@
     "emailLabel": "Correo electrónico",
     "emailPlaceholder": "you@example.com",
     "sending": "Enviando...",
-    "sendLink": "Enviar enlace de restablecimiento"
+    "sendLink": "Enviar enlace de restablecimiento",
+    "serverUnreachable": "No se pudo conectar con el servidor."
   },
   "ResetPasswordPage": {
     "title": "Elige una nueva contraseña",
@@ -2312,7 +2318,9 @@
     "backToSignIn": "Volver a iniciar sesión",
     "successTitle": "Contraseña actualizada",
     "successDesc": "Has iniciado sesión con tu nueva contraseña.",
-    "continueToDashboard": "Ir al panel"
+    "continueToDashboard": "Ir al panel",
+    "serverUnreachable": "No se pudo conectar con el servidor.",
+    "resetFailed": "No se pudo restablecer la contraseña."
   },
   "JoinPage": {
     "fail": {
@@ -2555,7 +2563,13 @@
   "LibErrors": {
     "upload": {
       "notSignedIn": "No has iniciado sesión.",
-      "accountUnresolved": "No se pudo identificar tu cuenta."
+      "accountUnresolved": "No se pudo identificar tu cuenta.",
+      "fileTooLarge": "El archivo supera el límite de 16 MB.",
+      "invalidFile": "Archivo inválido.",
+      "invalidBucket": "Destino de subida inválido.",
+      "failed": "Error al subir el archivo.",
+      "deleteFailed": "Error al eliminar el archivo.",
+      "forbiddenPath": "No puedes eliminar archivos de otra cuenta."
     },
     "media": {
       "noAttachment": "Este mensaje no tiene archivo adjunto."
@@ -2940,7 +2954,8 @@
     },
     "media": {
       "idRequired": "El ID del archivo multimedia es obligatorio",
-      "fetchFailed": "Error al obtener el archivo multimedia"
+      "fetchFailed": "Error al obtener el archivo multimedia",
+      "notFound": "Archivo multimedia no encontrado"
     },
     "react": {
       "idEmojiRequired": "message_id y emoji son obligatorios",

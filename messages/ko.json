@@ -13,8 +13,10 @@
     "signIn": "로그인",
     "noAccount": "계정이 없으신가요?",
     "createAccount": "계정 만들기",
-    "linkExpired": "링크가 만료되었습니다. 비밀번호를 재설정하려면 “비밀번호를 잊으셨나요?”에서 새 링크를 요청하세요. 이메일 인증 중이었다면 다시 가입해 주세요.",
-    "linkInvalid": "이 링크로는 로그인할 수 없습니다. 이메일 인증 중이었다면 이미 인증이 완료되었을 수 있으니 아래에서 로그인하세요. 비밀번호 재설정은 새 링크를 요청한 뒤 요청한 브라우저에서 열어 주세요."
+    "linkExpired": "이 링크가 만료되었습니다. “비밀번호를 잊으셨나요?”에서 새 링크를 요청하세요.",
+    "linkInvalid": "이 링크를 사용할 수 없습니다. “비밀번호를 잊으셨나요?”에서 새 링크를 요청하세요.",
+    "invalidCredentials": "이메일 또는 비밀번호가 올바르지 않습니다.",
+    "serverUnreachable": "서버에 연결할 수 없습니다."
   },
   "Sidebar": {
     "title": "WhatsApp용 CRM 템플릿",
@@ -2032,7 +2034,8 @@
       "signOutEverywhere": "모든 곳에서 로그아웃",
       "signOutFailed": "로그아웃 실패: {message}",
       "avatarAlt": "아바타",
-      "fullNamePlaceholder": "김민지"
+      "fullNamePlaceholder": "김민지",
+      "emailChangeUnavailable": "이메일 변경은 아직 사용할 수 없습니다(이메일 제공업체가 설정되지 않았습니다)."
     },
     "appearance": {
       "title": "화면 설정",
@@ -2281,7 +2284,9 @@
     "creating": "계정 만드는 중...",
     "submit": "계정 만들기",
     "haveAccount": "이미 계정이 있으신가요?",
-    "signIn": "로그인"
+    "signIn": "로그인",
+    "serverUnreachable": "서버에 연결할 수 없습니다.",
+    "signupFailed": "계정을 만들 수 없습니다."
   },
   "ForgotPasswordPage": {
     "checkEmailTitle": "이메일을 확인하세요",
@@ -2292,7 +2297,8 @@
     "emailLabel": "이메일",
     "emailPlaceholder": "you@example.com",
     "sending": "전송 중...",
-    "sendLink": "재설정 링크 보내기"
+    "sendLink": "재설정 링크 보내기",
+    "serverUnreachable": "서버에 연결할 수 없습니다."
   },
   "ResetPasswordPage": {
     "title": "새 비밀번호 설정",
@@ -2312,7 +2318,9 @@
     "backToSignIn": "로그인으로 돌아가기",
     "successTitle": "비밀번호가 변경되었습니다",
     "successDesc": "새 비밀번호로 로그인되었습니다.",
-    "continueToDashboard": "대시보드로 이동"
+    "continueToDashboard": "대시보드로 이동",
+    "serverUnreachable": "서버에 연결할 수 없습니다.",
+    "resetFailed": "비밀번호를 재설정할 수 없습니다."
   },
   "JoinPage": {
     "fail": {
@@ -2555,7 +2563,13 @@
   "LibErrors": {
     "upload": {
       "notSignedIn": "로그인되어 있지 않습니다.",
-      "accountUnresolved": "계정을 확인할 수 없습니다."
+      "accountUnresolved": "계정을 확인할 수 없습니다.",
+      "fileTooLarge": "파일이 16MB 제한을 초과했습니다.",
+      "invalidFile": "유효하지 않은 파일입니다.",
+      "invalidBucket": "유효하지 않은 업로드 대상입니다.",
+      "failed": "파일을 업로드하지 못했습니다.",
+      "deleteFailed": "파일을 삭제하지 못했습니다.",
+      "forbiddenPath": "다른 계정의 파일은 삭제할 수 없습니다."
     },
     "media": {
       "noAttachment": "이 메시지에는 첨부 파일이 없습니다."
@@ -2940,7 +2954,8 @@
     },
     "media": {
       "idRequired": "미디어 ID는 필수입니다",
-      "fetchFailed": "미디어를 가져오지 못했습니다"
+      "fetchFailed": "미디어를 가져오지 못했습니다",
+      "notFound": "미디어를 찾을 수 없습니다"
     },
     "react": {
       "idEmojiRequired": "message_id와 emoji는 필수입니다",

@@ -13,8 +13,10 @@
     "signIn": "Entrar",
     "noAccount": "Não tem uma conta?",
     "createAccount": "Criar conta",
-    "linkExpired": "Esse link expirou. Para redefinir a senha, use “Esqueceu a senha?” para pedir um novo; se estava confirmando seu e-mail, cadastre-se novamente.",
-    "linkInvalid": "Não foi possível entrar com esse link. Se estava confirmando seu e-mail, ele já pode estar verificado — basta entrar abaixo. Para redefinir a senha, peça um novo link e abra-o no mesmo navegador em que o solicitou."
+    "linkExpired": "Esse link expirou. Use “Esqueceu a senha?” para pedir um novo link.",
+    "linkInvalid": "Não foi possível usar esse link. Peça um novo link em “Esqueceu a senha?”.",
+    "invalidCredentials": "E-mail ou senha inválidos.",
+    "serverUnreachable": "Não foi possível conectar ao servidor."
   },
   "Sidebar": {
     "title": "Modelo de CRM para WhatsApp",
@@ -2032,7 +2034,8 @@
       "signOutEverywhere": "Sair de todos os lugares",
       "signOutFailed": "Falha ao sair: {message}",
       "avatarAlt": "Avatar",
-      "fullNamePlaceholder": "Maria Souza"
+      "fullNamePlaceholder": "Maria Souza",
+      "emailChangeUnavailable": "A troca de e-mail ainda não está disponível (falta o provedor de e-mail)."
     },
     "appearance": {
       "title": "Aparência",
@@ -2281,7 +2284,9 @@
     "creating": "Criando conta...",
     "submit": "Criar conta",
     "haveAccount": "Já tem uma conta?",
-    "signIn": "Entrar"
+    "signIn": "Entrar",
+    "serverUnreachable": "Não foi possível conectar ao servidor.",
+    "signupFailed": "Não foi possível criar a conta."
   },
   "ForgotPasswordPage": {
     "checkEmailTitle": "Verifique seu e-mail",
@@ -2292,7 +2297,8 @@
     "emailLabel": "E-mail",
     "emailPlaceholder": "voce@exemplo.com",
     "sending": "Enviando...",
-    "sendLink": "Enviar link de redefinição"
+    "sendLink": "Enviar link de redefinição",
+    "serverUnreachable": "Não foi possível conectar ao servidor."
   },
   "ResetPasswordPage": {
     "title": "Escolha uma nova senha",
@@ -2312,7 +2318,9 @@
     "backToSignIn": "Voltar ao login",
     "successTitle": "Senha atualizada",
     "successDesc": "Você está conectado com a nova senha.",
-    "continueToDashboard": "Ir para o painel"
+    "continueToDashboard": "Ir para o painel",
+    "serverUnreachable": "Não foi possível conectar ao servidor.",
+    "resetFailed": "Não foi possível redefinir a senha."
   },
   "JoinPage": {
     "fail": {
@@ -2555,7 +2563,13 @@
   "LibErrors": {
     "upload": {
       "notSignedIn": "Você não está conectado.",
-      "accountUnresolved": "Não foi possível identificar sua conta."
+      "accountUnresolved": "Não foi possível identificar sua conta.",
+      "fileTooLarge": "O arquivo é maior que o limite de 16 MB.",
+      "invalidFile": "Arquivo inválido.",
+      "invalidBucket": "Destino de upload inválido.",
+      "failed": "Falha ao enviar o arquivo.",
+      "deleteFailed": "Falha ao apagar o arquivo.",
+      "forbiddenPath": "Você não pode apagar arquivos de outra conta."
     },
     "media": {
       "noAttachment": "Esta mensagem não tem anexo."
@@ -2940,7 +2954,8 @@
     },
     "media": {
       "idRequired": "O ID da mídia é obrigatório",
-      "fetchFailed": "Falha ao buscar a mídia"
+      "fetchFailed": "Falha ao buscar a mídia",
+      "notFound": "Mídia não encontrada"
     },
     "react": {
       "idEmojiRequired": "message_id e emoji são obrigatórios",

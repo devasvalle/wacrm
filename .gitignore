@@ -45,3 +45,6 @@ next-env.d.ts
 
 # supabase
 supabase/.temp/
+
+# uploads locais do storage (passo 5) — nunca versionar
+/uploads/
