@@ -10,7 +10,7 @@
 //   4. persists the message + updates the conversation,
 //   5. pauses any active Flow run for the contact (agent stepped in).
 //
-// It is transport-agnostic: it takes a `SupabaseClient` and an
+// It is transport-agnostic: it takes a `DbClient` and an
 // `accountId` and throws `SendMessageError` on failure. The callers
 // own auth, rate-limiting, body parsing, and mapping the error to
 // their respective response shapes (internal `{ error }` vs the v1
@@ -19,7 +19,7 @@
 // without duplicating ~250 lines of Meta plumbing.
 // ============================================================
 
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { db, type DbClient } from '@/lib/db/query-builder';
 
 import {
   sendTextMessage,
@@ -49,6 +49,7 @@ import {
   templateContentText,
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
+import { resolveMediaForMeta } from '@/lib/whatsapp/resolve-media-link';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -187,7 +188,7 @@ export function validateSendMessageParams(params: {
 }
 
 export async function sendMessageToConversation(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   params: SendMessageParams
 ): Promise<SendMessageResult> {
@@ -343,6 +344,27 @@ export async function sendMessageToConversation(
     sendLanguage = resolved.language;
   }
 
+  // Media attached to a message: a local file (`/api/media/...`)
+  // has to reach Meta as bytes first — Meta can't fetch our
+  // authenticated route. Resolve once, before the phone-variant
+  // retry, so a redial doesn't re-upload the same bytes.
+  let resolvedMedia: { link: string; mediaId?: undefined } | { mediaId: string; link?: undefined } | null = null;
+  if (isMediaKind) {
+    try {
+      resolvedMedia = await resolveMediaForMeta(
+        mediaUrl!,
+        config.phone_number_id,
+        accessToken,
+      );
+    } catch (err) {
+      throw new SendMessageError(
+        'media_unavailable',
+        err instanceof Error ? err.message : 'Media unavailable',
+        400,
+      );
+    }
+  }
+
   const attempt = async (phone: string): Promise<string> => {
     if (messageType === 'template') {
       const result = await sendTemplateMessage({
@@ -364,7 +386,9 @@ export async function sendMessageToConversation(
         accessToken,
         to: phone,
         kind: messageType as MediaKind,
-        link: mediaUrl!,
+        ...(resolvedMedia!.mediaId
+          ? { mediaId: resolvedMedia!.mediaId }
+          : { link: resolvedMedia!.link }),
         caption: contentText || undefined,
         filename: filename || undefined,
         contextMessageId,
@@ -507,6 +531,13 @@ export async function sendMessageToConversation(
       500
     );
   }
+  if (!messageRecord) {
+    throw new SendMessageError(
+      'db_error',
+      'Message sent to Meta but failed to save to DB: no row returned',
+      500
+    );
+  }
 
   await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId);
 
@@ -520,6 +551,10 @@ export async function sendMessageToConversation(
     .update({
       last_message_text: lastMessageText,
       last_message_at: new Date().toISOString(),
+      // PASSO 4: o trigger `track_conversation_message_times` (059)
+      // não existe no MySQL — a resposta do agente marca
+      // `last_reply_at` aqui, no caminho de escrita.
+      last_reply_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     })
     .eq('id', conversationId);

@@ -1,14 +1,14 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import { fetchAllPages } from '@/lib/supabase/paged-query';
+import { db, type DbClient } from '@/lib/db/query-builder';
+import { fetchAllPages } from '@/lib/db/paged-query';
 import type { MessageTemplate, Tag } from '@/types';
 
 export function fetchAccountTemplates(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
 ): Promise<MessageTemplate[]> {
   return fetchAllPages<MessageTemplate>((from, to) =>
     db
-      .from('message_templates')
+      .from<MessageTemplate>('message_templates')
       .select('*')
       .eq('account_id', accountId)
       .order('created_at', { ascending: false })
@@ -18,12 +18,12 @@ export function fetchAccountTemplates(
 }
 
 export function fetchAccountTags(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
 ): Promise<Tag[]> {
   return fetchAllPages<Tag>((from, to) =>
     db
-      .from('tags')
+      .from<Tag>('tags')
       .select('*')
       .eq('account_id', accountId)
       .order('created_at', { ascending: true })

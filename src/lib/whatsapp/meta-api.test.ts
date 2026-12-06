@@ -3,6 +3,8 @@ import {
   INTERACTIVE_LIMITS,
   sendInteractiveButtons,
   sendInteractiveList,
+  sendMediaMessage,
+  uploadMediaToMeta,
 } from "./meta-api";
 
 // All assertions in this file run BEFORE the network call. We stub fetch
@@ -265,5 +267,148 @@ describe("sendInteractiveList — validation", () => {
         },
       },
     });
+  });
+});
+
+// ============================================================
+// Media send by id + direct upload (passo 5)
+//
+// Arquivos locais (`/api/media/...`) não são buscáveis pela Meta,
+// então o envio sobe os bytes (`uploadMediaToMeta`) e manda o `id`.
+// ============================================================
+
+describe("sendMediaMessage — link vs mediaId (passo 5)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends { id } when a mediaId is given", async () => {
+    let captured: { body: unknown } | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        captured = { body: JSON.parse(String(init.body)) };
+        return new Response(
+          JSON.stringify({ messages: [{ id: "wamid.MEDIA" }] }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const result = await sendMediaMessage({
+      phoneNumberId: "test-phone",
+      accessToken: "test-token",
+      to: "1234567890",
+      kind: "image",
+      mediaId: "mid-123",
+      caption: "hi",
+    });
+
+    expect(result).toEqual({ messageId: "wamid.MEDIA" });
+    expect(captured!.body).toMatchObject({
+      type: "image",
+      image: { id: "mid-123", caption: "hi" },
+    });
+  });
+
+  it("sends { link } when a link is given", async () => {
+    let captured: { body: unknown } | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        captured = { body: JSON.parse(String(init.body)) };
+        return new Response(
+          JSON.stringify({ messages: [{ id: "wamid.MEDIA" }] }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    await sendMediaMessage({
+      phoneNumberId: "test-phone",
+      accessToken: "test-token",
+      to: "1234567890",
+      kind: "document",
+      link: "https://cdn.example.com/f.pdf",
+      filename: "f.pdf",
+    });
+
+    expect(captured!.body).toMatchObject({
+      type: "document",
+      document: { link: "https://cdn.example.com/f.pdf", filename: "f.pdf" },
+    });
+  });
+
+  it("rejects a call with neither link nor mediaId", async () => {
+    vi.stubGlobal("fetch", vi.fn(neverFetch));
+    await expect(
+      sendMediaMessage({
+        phoneNumberId: "test-phone",
+        accessToken: "test-token",
+        to: "1234567890",
+        kind: "image",
+      }),
+    ).rejects.toThrow(/link or a mediaId/);
+  });
+
+  it("rejects a call with both link and mediaId", async () => {
+    vi.stubGlobal("fetch", vi.fn(neverFetch));
+    await expect(
+      sendMediaMessage({
+        phoneNumberId: "test-phone",
+        accessToken: "test-token",
+        to: "1234567890",
+        kind: "image",
+        link: "https://cdn.example.com/f.jpg",
+        mediaId: "mid-123",
+      }),
+    ).rejects.toThrow(/either a link or a mediaId/);
+  });
+});
+
+describe("uploadMediaToMeta (passo 5)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts multipart bytes to /{phone-number-id}/media and returns the id", async () => {
+    let captured: { url: string; body: unknown } | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        captured = { url, body: init.body };
+        return new Response(JSON.stringify({ id: "mid-999" }), { status: 200 });
+      }),
+    );
+
+    const result = await uploadMediaToMeta({
+      phoneNumberId: "test-phone",
+      accessToken: "test-token",
+      bytes: Buffer.from("fake-bytes"),
+      mimeType: "image/jpeg",
+      fileName: "photo.jpg",
+    });
+
+    expect(result).toEqual({ id: "mid-999" });
+    expect(captured!.url).toContain("test-phone/media");
+    expect(captured!.body).toBeInstanceOf(FormData);
+    expect((captured!.body as FormData).get("messaging_product")).toBe("whatsapp");
+    expect((captured!.body as FormData).get("type")).toBe("image/jpeg");
+  });
+
+  it("throws when Meta does not return an id", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
+    );
+    await expect(
+      uploadMediaToMeta({
+        phoneNumberId: "test-phone",
+        accessToken: "test-token",
+        bytes: Buffer.from("x"),
+        mimeType: "image/jpeg",
+        fileName: "photo.jpg",
+      }),
+    ).rejects.toThrow(/did not return an id/);
   });
 });

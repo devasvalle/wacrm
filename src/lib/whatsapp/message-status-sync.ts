@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder';
 import {
   canAdvanceMessageStatus,
   furthestReachableStatus,
@@ -26,6 +26,8 @@ export interface AdvancedMessage {
 
 interface AccountMessage extends AdvancedMessage {
   status: string
+  sender_type: string
+  ai_generated: boolean
 }
 
 interface PendingStatusRow {
@@ -38,13 +40,13 @@ interface PendingStatusRow {
 export const PENDING_STATUS_TTL_MS = 24 * 60 * 60 * 1000
 
 async function findAccountMessages(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   wamid: string,
 ): Promise<AccountMessage[] | null> {
   const { data, error } = await db
     .from('messages')
-    .select('id, conversation_id, status, conversations!inner(account_id)')
+    .select('id, conversation_id, status, sender_type, ai_generated, conversations!inner(account_id)')
     .eq('message_id', wamid)
     .eq('conversations.account_id', accountId)
 
@@ -56,7 +58,7 @@ async function findAccountMessages(
 }
 
 async function advanceMessages(
-  db: SupabaseClient,
+  db: DbClient,
   rows: AccountMessage[],
   status: string,
   failure: MessageStatusFailure | null,
@@ -84,11 +86,68 @@ async function advanceMessages(
     console.error('[message-status] status update failed:', error.message)
     return []
   }
-  return (data ?? []) as AdvancedMessage[]
+  const advanced = (data ?? []) as AdvancedMessage[]
+
+  // `track_conversation_message_times` (059): quando uma mensagem do
+  // agente (ou gerada pela IA) vira 'failed', `last_reply_at` volta
+  // para a última resposta não-falha — a falha não conta como
+  // resposta. Best-effort: nunca trava o webhook.
+  if (status === 'failed') {
+    for (const msg of advanced) {
+      const source = rows.find((row) => row.id === msg.id)
+      if (!source) continue
+      if (source.sender_type !== 'agent' && !source.ai_generated) continue
+      await rollbackLastReplyAt(db, msg.conversation_id)
+    }
+  }
+  return advanced
+}
+
+/** Última resposta válida da conversa, ou null quando não há nenhuma. */
+async function rollbackLastReplyAt(db: DbClient, conversationId: string): Promise<void> {
+  try {
+    const toMs = (value: unknown): number | null => {
+      if (value instanceof Date) return value.getTime()
+      const ms = Date.parse(String(value ?? ''))
+      return Number.isNaN(ms) ? null : ms
+    }
+    const times: number[] = []
+    const { data } = await db
+      .from('messages')
+      .select('created_at')
+      .eq('conversation_id', conversationId)
+      .eq('sender_type', 'agent')
+      .neq('status', 'failed')
+    for (const row of (data ?? []) as { created_at: unknown }[]) {
+      const ms = toMs(row.created_at)
+      if (ms !== null) times.push(ms)
+    }
+    const { data: aiRows } = await db
+      .from('messages')
+      .select('created_at')
+      .eq('conversation_id', conversationId)
+      .eq('ai_generated', true)
+      .neq('status', 'failed')
+    for (const row of (aiRows ?? []) as { created_at: unknown }[]) {
+      const ms = toMs(row.created_at)
+      if (ms !== null) times.push(ms)
+    }
+    const lastReplyAt =
+      times.length > 0 ? new Date(Math.max(...times)).toISOString() : null
+    const { error } = await db
+      .from('conversations')
+      .update({ last_reply_at: lastReplyAt })
+      .eq('id', conversationId)
+    if (error) {
+      console.error('[message-status] last_reply_at rollback failed:', error.message)
+    }
+  } catch (err) {
+    console.error('[message-status] last_reply_at rollback threw:', err)
+  }
 }
 
 async function storePendingStatus(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   incoming: IncomingMessageStatus,
 ): Promise<void> {
@@ -119,7 +178,7 @@ async function storePendingStatus(
 }
 
 export async function applyPendingMessageStatuses(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   wamid: string,
 ): Promise<AdvancedMessage[]> {
@@ -173,7 +232,7 @@ export async function applyPendingMessageStatuses(
 }
 
 export async function applyMessageStatus(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   incoming: IncomingMessageStatus,
 ): Promise<AdvancedMessage[]> {

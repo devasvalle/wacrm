@@ -427,8 +427,19 @@ export interface SendMediaMessageArgs {
   accessToken: string
   to: string
   kind: MediaKind
-  /** Public URL Meta fetches at send time. */
-  link: string
+  /**
+   * Public URL Meta fetches at send time. Mutually exclusive with
+   * `mediaId` — pass one of the two. A file that lives in the local
+   * folder (`/api/media/...`) is NOT fetchable by Meta (rota
+   * autenticada), so callers resolve it to a `mediaId` first via
+   * `resolveMediaForMeta` (`@/lib/whatsapp/resolve-media-link`).
+   */
+  link?: string
+  /**
+   * Media id previously uploaded to Meta (`uploadMediaToMeta`). Meta
+   * sends the bytes it already holds — used for local files.
+   */
+  mediaId?: string
   /** Optional caption — Meta caps at 1024 chars. Documents + images + videos accept it; audio does NOT. */
   caption?: string
   /** Document-only. Shown in the recipient's chat as the file name. Ignored for image/video/audio. */
@@ -437,28 +448,72 @@ export interface SendMediaMessageArgs {
 }
 
 /**
- * Send an image, video, document, or audio (voice note) via a public URL.
+ * Upload media bytes to Meta and get back a media id for a later send.
+ *
+ * This is the Cloud API's direct-upload endpoint
+ * (`POST /{phone-number-id}/media`, multipart): the file goes up as
+ * bytes, so it works for files Meta could never fetch itself — local
+ * uploads in particular. The id is then passed to `sendMediaMessage`
+ * as `mediaId`.
+ */
+export interface UploadMediaToMetaArgs {
+  phoneNumberId: string
+  accessToken: string
+  bytes: Uint8Array | Buffer
+  mimeType: string
+  fileName: string
+}
+
+export async function uploadMediaToMeta(
+  args: UploadMediaToMetaArgs,
+): Promise<{ id: string }> {
+  const { phoneNumberId, accessToken, bytes, mimeType, fileName } = args
+  const form = new FormData()
+  form.append('messaging_product', 'whatsapp')
+  form.append('type', mimeType)
+  form.append(
+    'file',
+    new Blob([bytes as unknown as BlobPart], { type: mimeType }),
+    fileName,
+  )
+  const response = await fetch(`${META_API_BASE}/${phoneNumberId}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: form,
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Media upload failed: ${response.status}`)
+  }
+  const data = (await response.json()) as { id?: string }
+  if (!data.id) throw new Error('Media upload did not return an id.')
+  return { id: data.id }
+}
+
+/**
+ * Send an image, video, document, or audio (voice note) via a public URL
+ * (`link`) or a previously-uploaded media id (`mediaId`).
  *
  * Used by the Flows engine's `send_media` node and the inbox composer's
  * agent-initiated media sends. Mirrors `sendTextMessage` — single fetch,
  * throws on non-2xx, returns Meta's message id.
  *
  * Audio is special-cased: Meta rejects `caption` and `filename` on audio
- * messages, so we send `{ link }` only. WhatsApp auto-renders an
+ * messages, so we send `{ link }` / `{ id }` only. WhatsApp auto-renders an
  * OGG/Opus file as a playable voice note (waveform) rather than a file
  * attachment.
  */
 export async function sendMediaMessage(
   args: SendMediaMessageArgs,
 ): Promise<MetaSendResult> {
-  const { phoneNumberId, accessToken, to, kind, link, caption, filename, contextMessageId } = args
-  if (!link) throw new Error('sendMediaMessage requires a link.')
+  const { phoneNumberId, accessToken, to, kind, link, mediaId, caption, filename, contextMessageId } = args
+  if (!link && !mediaId) throw new Error('sendMediaMessage requires a link or a mediaId.')
+  if (link && mediaId) throw new Error('sendMediaMessage takes either a link or a mediaId, not both.')
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
 
   // Audio accepts neither caption nor filename per Meta's spec — adding
   // either yields a 400. image/video/document accept a caption; only
   // document accepts a filename.
-  const media: Record<string, unknown> = { link }
+  const media: Record<string, unknown> = mediaId ? { id: mediaId } : { link }
   if (caption && kind !== 'audio') media.caption = caption
   if (kind === 'document' && filename) media.filename = filename
 

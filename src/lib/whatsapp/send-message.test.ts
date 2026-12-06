@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { db, type DbClient } from '@/lib/db/query-builder';
 
 import {
   sendMessageToConversation,
@@ -9,12 +9,12 @@ import {
 
 // A db that explodes if touched — these tests cover the param
 // validation that MUST short-circuit before any query runs.
-function noDb(): SupabaseClient {
+function noDb(): DbClient {
   return {
     from() {
       throw new Error('db should not be queried for invalid params');
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
 }
 
 async function expectSendError(
@@ -136,7 +136,7 @@ describe('sendMessageToConversation — param validation (pre-DB)', () => {
     const spy = vi.fn(() => {
       throw new Error('reached DB');
     });
-    const db = { from: spy } as unknown as SupabaseClient;
+    const db = { from: spy } as unknown as DbClient;
     await expect(
       sendMessageToConversation(db, 'acct-1', {
         ...base,
@@ -163,6 +163,26 @@ describe('SendMessageError', () => {
 // ============================================================
 
 const sendTemplateMessage = vi.fn(async () => ({ messageId: 'wamid.1' }));
+const sendMediaMessage = vi.hoisted(() =>
+  vi.fn(async () => ({ messageId: 'wamid.media' }))
+);
+const uploadMediaToMeta = vi.hoisted(() =>
+  vi.fn(async () => ({ id: 'wamid-local-1' }))
+);
+const readLocalFile = vi.hoisted(() =>
+  vi.fn(async () => ({
+    bytes: Buffer.from('fake-image-bytes'),
+    contentType: 'image/jpeg',
+  }))
+);
+
+// Passo 5: o envio de mídia local lê o arquivo do disco
+// (`@/lib/storage/local`) em vez de mandar a URL para a Meta.
+vi.mock('@/lib/storage/local', () => ({
+  readLocalFile,
+  saveLocalFile: vi.fn(),
+  deleteLocalFile: vi.fn(),
+}));
 
 // Stub only the senders — the module also exports INTERACTIVE_LIMITS,
 // which `interactive.ts` needs for the payload validation covered above.
@@ -171,7 +191,10 @@ vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => ({
   sendTextMessage: vi.fn(async () => ({ messageId: 'wamid.text' })),
   sendTemplateMessage: (...args: unknown[]) =>
     (sendTemplateMessage as unknown as (...a: unknown[]) => unknown)(...args),
-  sendMediaMessage: vi.fn(async () => ({ messageId: 'wamid.media' })),
+  sendMediaMessage: (...args: unknown[]) =>
+    (sendMediaMessage as unknown as (...a: unknown[]) => unknown)(...args),
+  uploadMediaToMeta: (...args: unknown[]) =>
+    (uploadMediaToMeta as unknown as (...a: unknown[]) => unknown)(...args),
   sendInteractiveButtons: vi.fn(async () => ({ messageId: 'wamid.btn' })),
   sendInteractiveList: vi.fn(async () => ({ messageId: 'wamid.list' })),
 }));
@@ -213,7 +236,7 @@ function sendPathDb(
   templateRows: unknown[],
   captured: CapturedWrites,
   contact: Record<string, unknown> = { id: 'ct-1', phone: '+15551234567' }
-): SupabaseClient {
+): DbClient {
   const conversation = {
     id: 'cv-1',
     contact,
@@ -257,7 +280,7 @@ function sendPathDb(
       };
       return builder;
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
 }
 
 const TEMPLATE_ROW = {
@@ -528,5 +551,84 @@ describe('sendMessageToConversation — statuses that beat the insert', () => {
       'acct-1',
       'wamid.text'
     );
+  });
+});
+
+// ============================================================
+// Local media URLs (passo 5)
+//
+// A Meta não consegue buscar `/api/media/...` (rota autenticada),
+// então o envio sobe os bytes para a Meta e manda o `mediaId`.
+// URL externa continua indo como `link`, sem upload.
+// ============================================================
+
+describe('sendMessageToConversation — local media (passo 5)', () => {
+  const LOCAL_URL =
+    '/api/media/chat-media/account-acct-1/123-photo.jpg';
+
+  it('uploads local bytes to Meta and sends by media id', async () => {
+    const captured: CapturedWrites = {};
+    sendMediaMessage.mockClear();
+    uploadMediaToMeta.mockClear();
+    readLocalFile.mockClear();
+
+    await sendMessageToConversation(
+      sendPathDb([], captured),
+      'acct-1',
+      { conversationId: 'cv-1', messageType: 'image', mediaUrl: LOCAL_URL }
+    );
+
+    expect(readLocalFile).toHaveBeenCalledWith(
+      'chat-media',
+      'account-acct-1/123-photo.jpg'
+    );
+    expect(uploadMediaToMeta).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phoneNumberId: 'pn-1',
+        mimeType: 'image/jpeg',
+        fileName: '123-photo.jpg',
+      })
+    );
+    expect(sendMediaMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ mediaId: 'wamid-local-1' })
+    );
+    expect(sendMediaMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ link: expect.anything() })
+    );
+    // A mensagem persistida continua guardando a URL local.
+    expect(captured.message?.media_url).toBe(LOCAL_URL);
+  });
+
+  it('sends an external URL as a link, without uploading', async () => {
+    const captured: CapturedWrites = {};
+    sendMediaMessage.mockClear();
+    uploadMediaToMeta.mockClear();
+
+    await sendMessageToConversation(
+      sendPathDb([], captured),
+      'acct-1',
+      {
+        conversationId: 'cv-1',
+        messageType: 'image',
+        mediaUrl: 'https://cdn.example.com/photo.jpg',
+      }
+    );
+
+    expect(uploadMediaToMeta).not.toHaveBeenCalled();
+    expect(sendMediaMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ link: 'https://cdn.example.com/photo.jpg' })
+    );
+  });
+
+  it('400s when the local file is gone instead of sending a dead link', async () => {
+    readLocalFile.mockResolvedValueOnce(null as never);
+
+    await expect(
+      sendMessageToConversation(sendPathDb([], {}), 'acct-1', {
+        conversationId: 'cv-1',
+        messageType: 'image',
+        mediaUrl: LOCAL_URL,
+      })
+    ).rejects.toThrow(/não encontrado no storage local/);
   });
 });

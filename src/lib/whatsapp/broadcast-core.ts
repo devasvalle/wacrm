@@ -16,8 +16,9 @@
 // for API broadcasts exactly as it does for dashboard ones.
 // ============================================================
 
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { db, type DbClient } from '@/lib/db/query-builder';
 
+import { bumpBroadcastCountsViaRpc } from '@/lib/db/broadcast-counts';
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
@@ -86,7 +87,7 @@ const MAX_RECIPIENTS = 1000;
  * template / a DB failure — nothing is sent in this phase.
  */
 export async function createBroadcast(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   auditUserId: string,
   params: CreateBroadcastParams
@@ -205,7 +206,9 @@ export async function createBroadcast(
   // an orphaned campaign that looked like it was sending but had no
   // delivery plan (issue #370). The function body is atomic, so a recipient
   // failure now rolls the parent back and nothing orphaned survives.
-  const { data: createdRows, error: createErr } = await db.rpc(
+  const { data: createdRows, error: createErr } = await db.rpc<
+    { broadcast_id: string; recipient_id: string; contact_id: string }[]
+  >(
     'create_broadcast_with_recipients',
     {
       p_account_id: accountId,
@@ -256,15 +259,17 @@ export async function createBroadcast(
  * Best-effort per recipient — one failure never aborts the rest.
  * Designed to run inside `after()`.
  *
- * The per-status count columns on `broadcasts` are owned by the DB
- * aggregate trigger (migrations 003/005): each recipient-row update
- * below advances them automatically, and later Meta delivery/read
- * webhooks keep advancing them. We therefore never write those columns
- * here — only the terminal `status` — otherwise a manual value would
- * race and clobber the trigger-maintained counts.
+ * The per-status count columns on `broadcasts` are owned by the
+ * incremental adjustment in `src/lib/db/broadcast-counts.ts`
+ * (ex-trigger `broadcast_recipient_aggregate_trigger`, migrations
+ * 003/005): each recipient-row update below bumps them, and later
+ * Meta delivery/read webhooks keep advancing them. We therefore
+ * never write those columns here — only the terminal `status` —
+ * otherwise a manual value would race and clobber the maintained
+ * counts.
  */
 export async function deliverBroadcast(
-  db: SupabaseClient,
+  db: DbClient,
   plan: BroadcastPlan
 ): Promise<void> {
   for (const recipient of plan.planned) {
@@ -294,24 +299,40 @@ export async function deliverBroadcast(
       }
     }
 
-    if (sentMessageId) {
-      await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'sent',
-          sent_at: new Date().toISOString(),
-          whatsapp_message_id: sentMessageId,
-          error_message: null,
-        })
-        .eq('id', recipient.recipientRowId);
-    } else {
-      await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'failed',
-          error_message: lastError || 'Unknown error',
-        })
-        .eq('id', recipient.recipientRowId);
+    // O plano só contém destinatários 'pending' (envio novo) ou
+    // 'pending'/'failed' (resume). Se a linha já avançou por outro
+    // caminho (webhook), não a rebaixa para 'sent'/'failed' — o
+    // carimbo do wamid novo também não faz sentido ali.
+    const { data: current } = await db
+      .from('broadcast_recipients')
+      .select('status')
+      .eq('id', recipient.recipientRowId)
+      .maybeSingle();
+    const oldStatus = (current as { status?: string } | null)?.status ?? 'pending';
+    if (oldStatus !== 'pending' && oldStatus !== 'failed') continue;
+    const newStatus = sentMessageId ? 'sent' : 'failed';
+
+    const { data: stamped } = await db
+      .from('broadcast_recipients')
+      .update(
+        sentMessageId
+          ? {
+              status: 'sent',
+              sent_at: new Date().toISOString(),
+              whatsapp_message_id: sentMessageId,
+              error_message: null,
+            }
+          : {
+              status: 'failed',
+              error_message: lastError || 'Unknown error',
+            },
+      )
+      .eq('id', recipient.recipientRowId)
+      .eq('status', oldStatus)
+      .select('id');
+    if (stamped && stamped.length > 0) {
+      // Ajuste incremental dos contadores (ex-trigger 003/005).
+      await bumpBroadcastCountsViaRpc(db, plan.broadcastId, oldStatus, newStatus);
     }
   }
 
@@ -328,11 +349,12 @@ export async function deliverBroadcast(
  * single recipient failed; anything else that reached Meta is `sent`,
  * with the per-recipient failures visible in `failed_count`.
  *
- * Per-status counts stay trigger-owned (migrations 003/005) — only the
- * terminal `status` is written here.
+ * Per-status counts stay owned by the incremental adjustment
+ * (`src/lib/db/broadcast-counts.ts`, ex-trigger 003/005) — only
+ * the terminal `status` is written here.
  */
 export async function finalizeBroadcastStatus(
-  db: SupabaseClient,
+  db: DbClient,
   broadcastId: string
 ): Promise<void> {
   const countWhere = async (status: string): Promise<number> => {

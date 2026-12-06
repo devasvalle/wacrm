@@ -52,6 +52,8 @@ interface NodeInput {
   config: Record<string, unknown>;
 }
 
+export { type NodeInput };
+
 export function validateFlowForActivation(
   flow: FlowInput,
   nodes: NodeInput[],

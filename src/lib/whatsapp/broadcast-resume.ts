@@ -10,17 +10,18 @@
 //
 // It deliberately reuses `deliverBroadcast` rather than growing a
 // second fan-out loop: same phone-variant retry, same per-recipient
-// stamping, same trigger-owned counts.
+// stamping, same incremental counts.
 //
 // What it does NOT do is move the *initial* send server-side. The
 // wizard still owns that; this makes an abandoned one recoverable.
 // ============================================================
 
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { db, type DbClient } from '@/lib/db/query-builder';
 
 import { BroadcastError, type BroadcastPlan } from '@/lib/whatsapp/broadcast-core';
+import { bumpBroadcastCountsViaRpc } from '@/lib/db/broadcast-counts';
 import { DELIVERY_LOCK_STALE_MS } from '@/lib/whatsapp/broadcast-delivery-lease';
-import { chunk } from '@/lib/supabase/paged-query';
+import { chunk } from '@/lib/db/paged-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
@@ -61,7 +62,7 @@ function scopeStatuses(scope: ResumeScope): string[] {
  * as "not yours to run".
  */
 export async function claimBroadcastDelivery(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   broadcastId: string,
   now: Date = new Date()
@@ -89,7 +90,7 @@ export async function claimBroadcastDelivery(
 
 /** Release the delivery lock. Best-effort; a stale lock self-expires. */
 export async function releaseBroadcastDelivery(
-  db: SupabaseClient,
+  db: DbClient,
   broadcastId: string
 ): Promise<void> {
   const { error } = await db
@@ -115,6 +116,7 @@ export interface ResumePlan {
 
 interface RecipientRow {
   id: string;
+  status: string;
   template_params: unknown;
   contact: { phone?: string | null } | { phone?: string | null }[] | null;
 }
@@ -137,7 +139,7 @@ function contactPhone(row: RecipientRow): string | null {
  * Throws {@link BroadcastError}; the route maps it.
  */
 export async function planBroadcastResume(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   broadcastId: string,
   scope: ResumeScope
@@ -155,7 +157,7 @@ export async function planBroadcastResume(
 
   const statuses = scopeStatuses(scope);
   const sendable: RecipientRow[] = [];
-  const unsendable: string[] = [];
+  const unsendable: { id: string; status: string }[] = [];
   let inScopeCount: number | null = null;
   let scanned = 0;
 
@@ -171,7 +173,7 @@ export async function planBroadcastResume(
       error: recError,
     } = await db
       .from('broadcast_recipients')
-      .select('id, template_params, contact:contacts(phone)', { count: 'exact' })
+      .select('id, status, template_params, contact:contacts(phone)', { count: 'exact' })
       .eq('broadcast_id', broadcastId)
       .in('status', statuses)
       // Oldest first, so repeated capped passes chew through the backlog
@@ -195,20 +197,31 @@ export async function planBroadcastResume(
     for (const row of rows) {
       const sanitized = sanitizePhoneForMeta(contactPhone(row) ?? '');
       if (isValidE164(sanitized)) sendable.push(row);
-      else unsendable.push(row.id);
+      else unsendable.push({ id: row.id, status: row.status });
     }
 
     if (rows.length < RESUME_MAX_PER_REQUEST) break;
   }
 
-  for (const ids of chunk(unsendable)) {
+  for (const batch of chunk(unsendable.map((r) => r.id))) {
     await db
       .from('broadcast_recipients')
       .update({
         status: 'failed',
         error_message: 'No valid phone number on contact',
       })
-      .in('id', ids);
+      .in('id', batch);
+  }
+  // Ajuste incremental dos contadores (ex-trigger 003/005): o
+  // status antigo de cada linha vem do scan acima — 'pending' soma
+  // failed_count; 'failed' não muda nada. Agrupado por status para
+  // não virar uma chamada por linha num scan de milhares.
+  const byOldStatus = new Map<string, number>();
+  for (const row of unsendable) {
+    byOldStatus.set(row.status, (byOldStatus.get(row.status) ?? 0) + 1);
+  }
+  for (const [oldStatus, count] of byOldStatus) {
+    await bumpBroadcastCountsViaRpc(db, broadcastId, oldStatus, 'failed', count);
   }
 
   const slice = sendable.slice(0, RESUME_MAX_PER_REQUEST);
@@ -278,7 +291,7 @@ export async function planBroadcastResume(
  * campaign that is quietly still working.
  */
 export async function markBroadcastSending(
-  db: SupabaseClient,
+  db: DbClient,
   broadcastId: string
 ): Promise<void> {
   await db

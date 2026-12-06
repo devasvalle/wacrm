@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { DbClient } from '@/lib/db/query-builder';
 import {
   createBroadcast,
+  deliverBroadcast,
   finalizeBroadcastStatus,
   BroadcastError,
 } from './broadcast-core';
+import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 
 // Contact resolution and token decryption are exercised elsewhere — stub
 // them so these tests focus on the persistence boundary.
@@ -14,10 +16,13 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 vi.mock('@/lib/api/v1/contacts', () => ({
   findOrCreateContact: vi.fn(async () => ({ id: 'c1' })),
 }));
+vi.mock('@/lib/whatsapp/meta-api', () => ({
+  sendTemplateMessage: vi.fn(),
+}));
 
 // These assertions all fire in the pure validation prologue, before
 // any Supabase call — a bare stub is enough.
-const db = {} as SupabaseClient;
+const db = {} as DbClient;
 
 describe('createBroadcast validation', () => {
   it('rejects a missing template_name', async () => {
@@ -98,7 +103,7 @@ function makeDb(rpcResult: { data: unknown; error: unknown }) {
       calls.rpc.push({ name, args });
       return Promise.resolve(rpcResult);
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
   return { db: database, calls };
 }
 
@@ -252,7 +257,7 @@ function statusDb(
       };
       return b;
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
 }
 
 describe('finalizeBroadcastStatus', () => {
@@ -291,5 +296,112 @@ describe('finalizeBroadcastStatus', () => {
       'b-1',
     );
     expect(writes.update?.status).toBe('sent');
+  });
+});
+
+// ============================================================
+// Delivery — per-recipient stamping bumps the parent counters
+// (passo 6: the ex-trigger aggregate, migrations 003/005).
+// ============================================================
+
+function deliverDb() {
+  const rpcCalls: { name: string; args: unknown }[] = [];
+  const recipientUpdates: Record<string, unknown>[] = [];
+  const broadcastUpdates: Record<string, unknown>[] = [];
+  const recipients = [{ id: 'r-1', status: 'pending' }];
+  const db = {
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      rpcCalls.push({ name, args });
+      return { data: null, error: null };
+    },
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      let update: Record<string, unknown> | null = null;
+      const b: Record<string, unknown> = {
+        select: () => b,
+        eq: (col: string, val: unknown) => {
+          filters[col] = val;
+          return b;
+        },
+        update: (row: Record<string, unknown>) => {
+          update = row;
+          if (table === 'broadcast_recipients') recipientUpdates.push(row);
+          if (table === 'broadcasts') broadcastUpdates.push(row);
+          return b;
+        },
+        maybeSingle: async () => ({
+          data: { status: recipients[0].status },
+          error: null,
+        }),
+        then: (resolve: (r: { data: unknown[]; count: number; error: null }) => unknown) => {
+          if (update) {
+            const hit = recipients.filter(
+              (r) =>
+                (filters.id === undefined || r.id === filters.id) &&
+                (filters.status === undefined || r.status === filters.status),
+            );
+            for (const r of hit) {
+              r.status = String((update as Record<string, unknown>).status);
+            }
+            return resolve({ data: hit.map((r) => ({ id: r.id })), count: hit.length, error: null });
+          }
+          const hit = recipients.filter(
+            (r) => filters.status === undefined || r.status === filters.status,
+          );
+          return resolve({ data: hit, count: hit.length, error: null });
+        },
+      };
+      return b;
+    },
+  } as unknown as DbClient;
+  return { db, rpcCalls, recipientUpdates, broadcastUpdates };
+}
+
+const DELIVER_PLAN = {
+  broadcastId: 'b-1',
+  templateName: 'promo',
+  templateLanguage: 'en_US',
+  phoneNumberId: 'pn-1',
+  accessToken: 'tok',
+  templateRow: null,
+  planned: [{ recipientRowId: 'r-1', phone: '14155550123', params: [] as string[] }],
+  rejected: 0,
+};
+
+describe('deliverBroadcast', () => {
+  it('stamps sent and bumps the counters pending → sent', async () => {
+    vi.mocked(sendTemplateMessage).mockResolvedValueOnce({
+      messageId: 'wamid.1',
+    } as never);
+    const { db, rpcCalls, recipientUpdates, broadcastUpdates } = deliverDb();
+    await deliverBroadcast(db, DELIVER_PLAN);
+    expect(recipientUpdates[0]).toMatchObject({
+      status: 'sent',
+      whatsapp_message_id: 'wamid.1',
+    });
+    expect(rpcCalls).toEqual([
+      {
+        name: 'bump_broadcast_counts',
+        args: { p_broadcast_id: 'b-1', p_old_status: 'pending', p_new_status: 'sent' },
+      },
+    ]);
+    expect(broadcastUpdates[0]).toMatchObject({ status: 'sent' });
+  });
+
+  it('stamps failed and bumps the counters pending → failed when Meta rejects', async () => {
+    vi.mocked(sendTemplateMessage).mockRejectedValueOnce(new Error('boom'));
+    const { db, rpcCalls, recipientUpdates, broadcastUpdates } = deliverDb();
+    await deliverBroadcast(db, DELIVER_PLAN);
+    expect(recipientUpdates[0]).toMatchObject({
+      status: 'failed',
+      error_message: 'boom',
+    });
+    expect(rpcCalls).toEqual([
+      {
+        name: 'bump_broadcast_counts',
+        args: { p_broadcast_id: 'b-1', p_old_status: 'pending', p_new_status: 'failed' },
+      },
+    ]);
+    expect(broadcastUpdates[0]).toMatchObject({ status: 'failed' });
   });
 });

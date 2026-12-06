@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   MIRROR_BUCKET,
   mirrorFileName,
@@ -6,49 +9,30 @@ import {
   normalizeMimeType,
 } from "./mirror-inbound-media";
 import { MEDIA_MAX_BYTES } from "@/lib/storage/upload-media";
+import { readLocalFile } from "@/lib/storage/local";
 
 const ACCOUNT = "11111111-2222-3333-4444-555555555555";
 const MEDIA_ID = "1234567890123456";
 
-/**
- * Minimal stand-in for `supabase.storage`. Records every upload so a
- * test can assert on the object path and the content type without a
- * Supabase project.
- */
-function fakeStorage(uploadError: { message: string } | null = null) {
-  const uploads: Array<{
-    bucket: string;
-    path: string;
-    body: Uint8Array | Buffer;
-    options: { contentType: string; cacheControl: string; upsert: boolean };
-  }> = [];
+// Passo 5: o espelho escreve de verdade na pasta local. Os testes usam
+// um diretório temporário (fora do repo) via WACRM_UPLOADS_DIR.
+let uploadsDir: string;
+let previousUploadsDir: string | undefined;
 
-  const storage = {
-    from(bucket: string) {
-      return {
-        async upload(
-          path: string,
-          body: Uint8Array | Buffer,
-          options: {
-            contentType: string;
-            cacheControl: string;
-            upsert: boolean;
-          },
-        ) {
-          uploads.push({ bucket, path, body, options });
-          return { error: uploadError };
-        },
-        getPublicUrl(path: string) {
-          return {
-            data: { publicUrl: `https://cdn.test/storage/${bucket}/${path}` },
-          };
-        },
-      };
-    },
-  };
+beforeAll(() => {
+  previousUploadsDir = process.env.WACRM_UPLOADS_DIR;
+  uploadsDir = mkdtempSync(path.join(tmpdir(), "wacrm-mirror-test-"));
+  process.env.WACRM_UPLOADS_DIR = uploadsDir;
+});
 
-  return { storage, uploads };
-}
+afterAll(() => {
+  if (previousUploadsDir === undefined) {
+    delete process.env.WACRM_UPLOADS_DIR;
+  } else {
+    process.env.WACRM_UPLOADS_DIR = previousUploadsDir;
+  }
+  rmSync(uploadsDir, { recursive: true, force: true });
+});
 
 function fakeDownload(bytes: number, contentType = "image/jpeg") {
   return vi.fn(async () => ({
@@ -63,6 +47,9 @@ const BASE = {
   downloadUrl: "https://lookaside.fbsbx.com/whatsapp/abc",
   accessToken: "test-token",
 } as const;
+
+const MIRRORED_PATH =
+  `account-${ACCOUNT}/inbound/${MEDIA_ID}-image-1754899200.jpg`;
 
 describe("normalizeMimeType", () => {
   it("strips parameters and lower-cases", () => {
@@ -138,72 +125,63 @@ describe("mirrorInboundMedia", () => {
     vi.restoreAllMocks();
   });
 
-  it("uploads to chat-media and returns the durable public URL", async () => {
-    const { storage, uploads } = fakeStorage();
+  it("writes to the local chat-media folder and returns the durable URL", async () => {
     const download = fakeDownload(1024);
 
     const url = await mirrorInboundMedia({
       ...BASE,
-      storage,
       mimeType: "image/jpeg",
       fileSize: 1024,
       messageTimestamp: "1754899200",
       download,
     });
 
-    expect(uploads).toHaveLength(1);
-    expect(uploads[0].bucket).toBe(MIRROR_BUCKET);
-    expect(uploads[0].path).toBe(
-      `account-${ACCOUNT}/inbound/${MEDIA_ID}-image-1754899200.jpg`,
-    );
-    expect(uploads[0].options.contentType).toBe("image/jpeg");
-    expect(url).toBe(
-      `https://cdn.test/storage/chat-media/account-${ACCOUNT}/inbound/${MEDIA_ID}-image-1754899200.jpg`,
-    );
+    expect(url).toBe(`/api/media/chat-media/${MIRRORED_PATH}`);
+    const stored = await readLocalFile(MIRROR_BUCKET, MIRRORED_PATH);
+    expect(stored).not.toBeNull();
+    expect(stored!.bytes.byteLength).toBe(1024);
+    expect(stored!.contentType).toBe("image/jpeg");
   });
 
   it("writes the same path on a redelivery, so a retry can't orphan a copy", async () => {
-    const { storage, uploads } = fakeStorage();
     const args = {
       ...BASE,
-      storage,
       mimeType: "image/jpeg" as const,
       messageTimestamp: "1754899200",
       download: fakeDownload(1024),
     };
 
-    await mirrorInboundMedia(args);
-    await mirrorInboundMedia(args);
+    const first = await mirrorInboundMedia(args);
+    const second = await mirrorInboundMedia(args);
 
-    expect(uploads).toHaveLength(2);
-    expect(uploads[0].path).toBe(uploads[1].path);
-    // upsert, so the second write replaces rather than erroring.
-    expect(uploads[1].options.upsert).toBe(true);
+    expect(first).toBe(second);
+    expect(first).toBe(`/api/media/chat-media/${MIRRORED_PATH}`);
+    const stored = await readLocalFile(MIRROR_BUCKET, MIRRORED_PATH);
+    expect(stored!.bytes.byteLength).toBe(1024);
   });
 
-  it("strips MIME parameters before handing the type to Storage", async () => {
-    // The bucket's allowed_mime_types is an exact-match list, so an
-    // unstripped `audio/ogg; codecs=opus` would be rejected outright.
-    const { storage, uploads } = fakeStorage();
-
-    await mirrorInboundMedia({
+  it("strips MIME parameters before saving", async () => {
+    // A `audio/ogg; codecs=opus` sem normalizar viraria um
+    // Content-Type inválido no arquivo servido.
+    const url = await mirrorInboundMedia({
       ...BASE,
-      storage,
       mimeType: "audio/ogg; codecs=opus",
       download: fakeDownload(2048, "audio/ogg; codecs=opus"),
     });
 
-    expect(uploads[0].options.contentType).toBe("audio/ogg");
-    expect(uploads[0].path).toMatch(/\.ogg$/);
+    expect(url).toMatch(/\.ogg$/);
+    const stored = await readLocalFile(
+      MIRROR_BUCKET,
+      `account-${ACCOUNT}/inbound/${MEDIA_ID}-audio.ogg`,
+    );
+    expect(stored!.contentType).toBe("audio/ogg");
   });
 
   it("skips oversized media without downloading it", async () => {
-    const { storage, uploads } = fakeStorage();
     const download = fakeDownload(1024);
 
     const url = await mirrorInboundMedia({
       ...BASE,
-      storage,
       mimeType: "application/pdf",
       fileSize: MEDIA_MAX_BYTES + 1,
       download,
@@ -211,34 +189,33 @@ describe("mirrorInboundMedia", () => {
 
     expect(url).toBeNull();
     expect(download).not.toHaveBeenCalled();
-    expect(uploads).toHaveLength(0);
   });
 
   it("skips media that turns out oversized once downloaded", async () => {
     // Meta's file_size is advisory; the transfer is the truth.
-    const { storage, uploads } = fakeStorage();
-
     const url = await mirrorInboundMedia({
       ...BASE,
-      storage,
       mimeType: "video/mp4",
       fileSize: 1024,
       download: fakeDownload(MEDIA_MAX_BYTES + 1, "video/mp4"),
     });
 
     expect(url).toBeNull();
-    expect(uploads).toHaveLength(0);
+    const stored = await readLocalFile(
+      MIRROR_BUCKET,
+      `account-${ACCOUNT}/inbound/${MEDIA_ID}-video.mp4`,
+    );
+    expect(stored).toBeNull();
   });
 
-  it("returns null when Storage refuses the upload", async () => {
-    // e.g. a document whose MIME is outside the bucket's allow-list.
-    const { storage } = fakeStorage({ message: "mime type not supported" });
-
+  it("returns null when the save to disk fails", async () => {
     const url = await mirrorInboundMedia({
       ...BASE,
-      storage,
       mimeType: "application/x-7z-compressed",
       download: fakeDownload(1024, "application/x-7z-compressed"),
+      save: async () => {
+        throw new Error("disk full");
+      },
     });
 
     expect(url).toBeNull();
@@ -247,11 +224,8 @@ describe("mirrorInboundMedia", () => {
   it("returns null instead of throwing when the download fails", async () => {
     // The caller is the Meta webhook: a throw here would surface as a
     // failed delivery and have Meta retry the whole message.
-    const { storage } = fakeStorage();
-
     const url = await mirrorInboundMedia({
       ...BASE,
-      storage,
       mimeType: "image/png",
       download: vi.fn(async () => {
         throw new Error("Media download failed: 404");
@@ -262,15 +236,20 @@ describe("mirrorInboundMedia", () => {
   });
 
   it("falls back to the download's content type when Meta gave none", async () => {
-    const { storage, uploads } = fakeStorage();
-
-    await mirrorInboundMedia({
+    const url = await mirrorInboundMedia({
       ...BASE,
-      storage,
       mimeType: null,
+      messageTimestamp: "1754899200",
       download: fakeDownload(1024, "image/png"),
     });
 
-    expect(uploads[0].options.contentType).toBe("image/png");
+    expect(url).toBe(
+      `/api/media/chat-media/account-${ACCOUNT}/inbound/${MEDIA_ID}-image-1754899200.png`,
+    );
+    const stored = await readLocalFile(
+      MIRROR_BUCKET,
+      `account-${ACCOUNT}/inbound/${MEDIA_ID}-image-1754899200.png`,
+    );
+    expect(stored!.contentType).toBe("image/png");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DbClient } from '@/lib/db/query-builder';
 import {
   applyMessageStatus,
   applyPendingMessageStatuses,
@@ -62,7 +62,7 @@ function fakeDb(tables: Record<string, Row[]>) {
     return builder
   }
 
-  return { from: query } as unknown as SupabaseClient
+  return { from: query } as unknown as DbClient
 }
 
 const status = (overrides: Partial<IncomingMessageStatus> = {}): IncomingMessageStatus => ({
@@ -123,6 +123,75 @@ describe('applyMessageStatus', () => {
       error_title: 'Blocked',
       error_details: 'd',
     })
+  })
+
+  it('rolls last_reply_at back to the previous agent reply when it fails (059)', async () => {
+    const tables: Record<string, Row[]> = {
+      messages: [
+        message({
+          id: 'm0',
+          message_id: 'wamid.0',
+          status: 'read',
+          sender_type: 'agent',
+          ai_generated: false,
+          created_at: '2026-10-16T09:00:00.000Z',
+        }),
+        message({
+          status: 'sent',
+          sender_type: 'agent',
+          ai_generated: false,
+          created_at: '2026-10-16T10:00:00.000Z',
+        }),
+      ],
+      conversations: [{ id: 'c1', last_reply_at: '2026-10-16T10:00:00.000Z' }],
+    }
+    await applyMessageStatus(
+      fakeDb(tables),
+      'acc-1',
+      status({ status: 'failed', failure: { code: 131049, title: 'Blocked', details: null } }),
+    )
+    expect(tables.messages[1].status).toBe('failed')
+    expect(tables.conversations[0].last_reply_at).toBe('2026-10-16T09:00:00.000Z')
+  })
+
+  it('clears last_reply_at when the failed reply was the only one (059)', async () => {
+    const tables: Record<string, Row[]> = {
+      messages: [
+        message({
+          status: 'sent',
+          sender_type: 'agent',
+          ai_generated: false,
+          created_at: '2026-10-16T10:00:00.000Z',
+        }),
+      ],
+      conversations: [{ id: 'c1', last_reply_at: '2026-10-16T10:00:00.000Z' }],
+    }
+    await applyMessageStatus(
+      fakeDb(tables),
+      'acc-1',
+      status({ status: 'failed', failure: { code: 131049, title: 'Blocked', details: null } }),
+    )
+    expect(tables.conversations[0].last_reply_at).toBeNull()
+  })
+
+  it('leaves last_reply_at alone when a customer message fails (059)', async () => {
+    const tables: Record<string, Row[]> = {
+      messages: [
+        message({
+          status: 'sent',
+          sender_type: 'customer',
+          ai_generated: false,
+          created_at: '2026-10-16T10:00:00.000Z',
+        }),
+      ],
+      conversations: [{ id: 'c1', last_reply_at: '2026-10-16T09:00:00.000Z' }],
+    }
+    await applyMessageStatus(
+      fakeDb(tables),
+      'acc-1',
+      status({ status: 'failed', failure: { code: 131049, title: 'Blocked', details: null } }),
+    )
+    expect(tables.conversations[0].last_reply_at).toBe('2026-10-16T09:00:00.000Z')
   })
 
   it('never touches the same wamid in another account', async () => {

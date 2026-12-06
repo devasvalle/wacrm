@@ -33,6 +33,7 @@
  */
 
 import { supabaseAdmin } from "./admin-client";
+import { db } from '@/lib/db/query-builder';
 import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,

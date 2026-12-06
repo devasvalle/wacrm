@@ -1,20 +1,25 @@
-import { createClient } from "@/lib/supabase/client";
 import { getT } from "@/lib/i18n/translate";
 
 const t = getT("LibErrors");
 
 /**
- * Shared media-upload helper for Supabase Storage buckets that use the
- * account-scoped path convention introduced in migration 020
- * (`flow-media`) and reused by migration 023 (`chat-media`):
+ * Upload de mídia para a pasta local do servidor (passo 5 da
+ * adaptação MySQL — o Supabase Storage saiu).
  *
- *   <bucket>/account-<account_id>/<timestamp>-<basename>.<ext>
+ * A convenção de caminhos é a mesma dos buckets antigos
+ * (migrations 020/023): `account-<account_id>/<timestamp>-<nome>.<ext>`
+ * — o primeiro segmento é o que o isolamento por conta confere, por
+ * isso todo upload passa por aqui em vez de montar o caminho à mão.
+ * Os buckets continuam os mesmos (`flow-media`, `chat-media`,
+ * `avatars`); viraram pastas dentro de `WACRM_UPLOADS_DIR`.
  *
- * The first path segment (`account-<uuid>`) is what the bucket's RLS
- * write policies match on, so every caller MUST go through here rather
- * than hand-rolling a path — a mismatched segment is silently rejected
- * by RLS. Both the Flows builder (`node-config-form`) and the inbox
- * composer call this so the logic lives in exactly one place.
+ * O navegador não escreve no disco: `uploadAccountMedia` envia o
+ * arquivo para `POST /api/storage/upload` e o servidor resolve a
+ * conta da sessão, monta o caminho e grava. A URL devolvida é a da
+ * rota autenticada `/api/media/...` — o inbox a exibe direto, e na
+ * hora de enviar para a Meta o servidor lê o arquivo do disco e
+ * sobe os bytes para a Meta (a Meta não consegue buscar uma URL
+ * autenticada).
  */
 
 /** 16 MB — matches the `file_size_limit` on both buckets (migrations 016/020/023). */
@@ -80,67 +85,49 @@ export function buildMediaPath(
 }
 
 export interface UploadAccountMediaResult {
-  /** Public URL Meta can fetch at send time. */
+  /** URL servida pela rota autenticada (`/api/media/...`). */
   publicUrl: string;
-  /** Storage object path (account-scoped). */
+  /** Caminho lógico no storage (`account-<id>/...`). */
   path: string;
 }
 
 /**
- * Upload a file to an account-scoped Storage bucket and return its public
- * URL. Throws with a user-facing message on auth / account-resolution /
+ * Upload a file to an account-scoped bucket (pasta local) and return
+ * its URL. Throws with a user-facing message on auth / size /
  * upload failure — callers surface it via a toast.
- *
- * Size validation is the caller's responsibility (limits can differ per
- * feature); `MEDIA_MAX_BYTES` is exported for the common case.
  */
 export async function uploadAccountMedia(
   bucket: string,
   file: File,
 ): Promise<UploadAccountMediaResult> {
-  const supabase = createClient();
-
-  const {
-    data: { user },
-    error: userErr,
-  } = await supabase.auth.getUser();
-  if (userErr || !user) {
-    throw new Error(t("upload.notSignedIn"));
+  if (file.size > MEDIA_MAX_BYTES) {
+    throw new Error(t("upload.fileTooLarge"));
   }
 
-  // Resolve account_id so the path is account-scoped (matches the
-  // bucket's RLS write policy from migration 020/023). User-scoped
-  // paths would be rejected.
-  const { data: profile, error: profileErr } = await supabase
-    .from("profiles")
-    .select("account_id")
-    .eq("user_id", user.id)
-    .maybeSingle();
-  if (profileErr || !profile?.account_id) {
-    throw new Error(t("upload.accountUnresolved"));
-  }
+  const form = new FormData();
+  form.append("bucket", bucket);
+  form.append("file", file);
 
-  const path = buildMediaPath(profile.account_id as string, file.name);
-  const { error: upErr } = await supabase.storage.from(bucket).upload(path, file, {
-    cacheControl: "3600",
-    upsert: false,
-    contentType: file.type,
+  const res = await fetch("/api/storage/upload", {
+    method: "POST",
+    body: form,
   });
-  if (upErr) throw new Error(upErr.message);
-
-  const {
-    data: { publicUrl },
-  } = supabase.storage.from(bucket).getPublicUrl(path);
-
-  return { publicUrl, path };
+  const body = (await res.json().catch(() => null)) as {
+    publicUrl?: string;
+    path?: string;
+    error?: string;
+  } | null;
+  if (!res.ok || !body?.publicUrl || !body?.path) {
+    throw new Error(body?.error ?? t("upload.failed"));
+  }
+  return { publicUrl: body.publicUrl, path: body.path };
 }
 
 /**
  * Delete a previously-uploaded object. Used to GC media that was staged
  * (uploaded) but never sent — a cancelled draft or a failed Meta send —
- * so abandoned attachments don't accumulate in the public bucket. The
- * DELETE is gated by the same account-scoped RLS policy as the upload,
- * so a caller can only remove objects under their own account folder.
+ * so abandoned attachments don't accumulate in the local folder. O
+ * servidor só apaga objetos sob a pasta da conta da sessão.
  *
  * Best-effort: callers fire-and-forget and swallow errors (a missed
  * delete is a storage nit, not something to surface to the user).
@@ -149,7 +136,15 @@ export async function deleteAccountMedia(
   bucket: string,
   path: string,
 ): Promise<void> {
-  const supabase = createClient();
-  const { error } = await supabase.storage.from(bucket).remove([path]);
-  if (error) throw new Error(error.message);
+  const res = await fetch("/api/storage/upload", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bucket, path }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as {
+      error?: string;
+    } | null;
+    throw new Error(body?.error ?? t("upload.deleteFailed"));
+  }
 }

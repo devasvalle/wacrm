@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { DbClient } from '@/lib/db/query-builder';
 import {
   handleTemplateWebhookChange,
   isTemplateWebhookField,
@@ -79,7 +79,7 @@ function makeSupabaseStub(
                     v: { error: { message: string } | null },
                   ) => unknown,
                 ) {
-                  // Allow `await supabase.update().eq()` (no .select()).
+                  // Allow `await db.update().eq()` (no .select()).
                   return Promise.resolve({ error: result.error }).then(
                     onFulfilled,
                   );
@@ -92,7 +92,7 @@ function makeSupabaseStub(
     },
   };
 
-  return { stub: stub as unknown as SupabaseClient, calls };
+  return { stub: stub as unknown as DbClient, calls };
 }
 
 describe('isTemplateWebhookField', () => {

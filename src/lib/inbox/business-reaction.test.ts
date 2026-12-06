@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DbClient } from '@/lib/db/query-builder';
 import type { MessageReaction } from "@/types";
 import {
   businessReactionOn,
@@ -108,7 +108,7 @@ function reactionsDb(upsertErrors: ({ message: string; code?: string } | null)[]
         return { error: upsertErrors.shift() ?? null };
       },
     }),
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
   return { db, calls };
 }
 

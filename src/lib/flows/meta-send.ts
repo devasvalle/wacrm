@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import {
   sendInteractiveButtons,
   sendInteractiveList,
@@ -14,6 +15,7 @@ import {
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils'
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity'
+import { resolveMediaForMeta } from '@/lib/whatsapp/resolve-media-link'
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
@@ -237,13 +239,23 @@ export async function engineSendMedia(
     args.accountId,
   )
 
+  // Local media (`/api/media/...`) can't be fetched by Meta — resolve
+  // it to a media id once, before the phone-variant retry.
+  const resolvedMedia = await resolveMediaForMeta(
+    args.link,
+    phoneNumberId,
+    accessToken,
+  )
+
   const attempt = async (phone: string): Promise<string> => {
     const r = await sendMediaMessage({
       phoneNumberId,
       accessToken,
       to: phone,
       kind: args.kind,
-      link: args.link,
+      ...(resolvedMedia.mediaId
+        ? { mediaId: resolvedMedia.mediaId }
+        : { link: resolvedMedia.link }),
       caption: args.caption,
       filename: args.filename,
     })

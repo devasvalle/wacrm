@@ -194,6 +194,11 @@ export const RATE_LIMITS = {
   whatsappAdmin: { limit: 30, windowMs: 60_000 },
   whatsappHealth: { limit: 30, windowMs: 60_000 },
   whatsappMedia: { limit: 240, windowMs: 60_000 },
+  /** Upload de arquivo para a pasta local (passo 5). 60/min por
+   * usuário é folga para arrastar anexos no inbox e bounds um
+   * script enchendo o disco. O teto de 16 MB por arquivo vive em
+   * `MEDIA_MAX_BYTES` (`@/lib/storage/upload-media`). */
+  storageUpload: { limit: 60, windowMs: 60_000 },
   automationTrigger: { limit: 30, windowMs: 60_000 },
 } as const;
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { DbClient } from '@/lib/db/query-builder';
 
 import { BroadcastError } from './broadcast-core';
 import {
@@ -24,7 +24,7 @@ interface ClaimCall {
   or?: string;
 }
 
-function claimDb(returnedRows: unknown[], calls: ClaimCall[]): SupabaseClient {
+function claimDb(returnedRows: unknown[], calls: ClaimCall[]): DbClient {
   return {
     from() {
       const call: ClaimCall = { update: {}, filters: {} };
@@ -48,7 +48,7 @@ function claimDb(returnedRows: unknown[], calls: ClaimCall[]): SupabaseClient {
       };
       return b;
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
 }
 
 describe('claimBroadcastDelivery', () => {
@@ -139,10 +139,15 @@ interface PlanWrites {
   failedIdBatches?: unknown[];
   failedUpdate?: Record<string, unknown>;
   ranges?: [number, number][];
+  rpcCalls?: { name: string; args: Record<string, unknown> }[];
 }
 
-function planDb(fx: PlanFixture, writes: PlanWrites = {}): SupabaseClient {
+function planDb(fx: PlanFixture, writes: PlanWrites = {}): DbClient {
   return {
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      writes.rpcCalls = [...(writes.rpcCalls ?? []), { name, args }];
+      return { data: null, error: null };
+    },
     from(table: string) {
       let range: [number, number] | null = null;
       const b: Record<string, unknown> = {
@@ -193,7 +198,7 @@ function planDb(fx: PlanFixture, writes: PlanWrites = {}): SupabaseClient {
       };
       return b;
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
 }
 
 const BROADCAST = {
@@ -208,9 +213,11 @@ function recipient(
   id: string,
   phone: string | null,
   params: unknown = ['A123'],
+  status = 'pending',
 ) {
   return {
     id,
+    status,
     template_params: params,
     contact: phone ? { phone } : null,
   };
@@ -335,6 +342,19 @@ describe('planBroadcastResume', () => {
     expect(writes.failedIds).toEqual(['r2', 'r3']);
     expect(writes.failedUpdate?.status).toBe('failed');
     expect(plan.planned).toHaveLength(1);
+    // pending → failed soma failed_count em cada broadcast (ex-trigger),
+    // numa única chamada para as duas linhas.
+    expect(writes.rpcCalls).toEqual([
+      {
+        name: 'bump_broadcast_counts',
+        args: {
+          p_broadcast_id: 'bc-1',
+          p_old_status: 'pending',
+          p_new_status: 'failed',
+          p_times: 2,
+        },
+      },
+    ]);
   });
 
   it('caps one pass and reports the leftover', async () => {
