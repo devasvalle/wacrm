@@ -1689,6 +1689,12 @@
       "optional": "(optional)",
       "labelPlaceholder": "e.g. Sara — support team",
       "labelHint": "Helps you remember who you sent the link to in the pending list below.",
+      "emailLabel": "Guest email",
+      "emailPlaceholder": "e.g. sara@example.com",
+      "emailHint": "If provided, the invite link is also sent by email.",
+      "emailInvalid": "Enter a valid email or leave it blank",
+      "emailSent": "Invite sent by email to {email}",
+      "emailNotSent": "Could not send the email — copy the link above and share it manually.",
       "cancel": "Cancel",
       "creating": "Creating...",
       "generateLink": "Generate link",
@@ -2834,6 +2840,7 @@
         "loadFailed": "Failed to load invitations",
         "roleInvalid": "'role' must be one of admin, agent, viewer",
         "labelTooLong": "Label must be {max} characters or fewer",
+        "emailInvalid": "Invalid email",
         "createFailed": "Failed to create invitation"
       },
       "members": {

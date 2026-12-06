@@ -1689,6 +1689,12 @@
       "optional": "(opcional)",
       "labelPlaceholder": "ex.: Sara — equipe de suporte",
       "labelHint": "Ajuda você a lembrar para quem enviou o link na lista de pendentes abaixo.",
+      "emailLabel": "E-mail do convidado",
+      "emailPlaceholder": "ex.: sara@exemplo.com",
+      "emailHint": "Se informado, o link do convite também é enviado por e-mail.",
+      "emailInvalid": "Informe um e-mail válido ou deixe em branco",
+      "emailSent": "Convite enviado por e-mail para {email}",
+      "emailNotSent": "Não foi possível enviar o e-mail — copie o link acima e compartilhe manualmente.",
       "cancel": "Cancelar",
       "creating": "Criando...",
       "generateLink": "Gerar link",
@@ -2834,6 +2840,7 @@
         "loadFailed": "Falha ao carregar os convites",
         "roleInvalid": "A função deve ser admin, agent ou viewer",
         "labelTooLong": "O rótulo deve ter no máximo {max} caracteres",
+        "emailInvalid": "E-mail inválido",
         "createFailed": "Falha ao criar o convite"
       },
       "members": {

@@ -1689,6 +1689,12 @@
       "optional": "(선택)",
       "labelPlaceholder": "예: Sara — 지원팀",
       "labelHint": "아래 대기 목록에서 링크를 누구에게 보냈는지 기억하는 데 도움이 됩니다.",
+      "emailLabel": "초대받는 사람 이메일",
+      "emailPlaceholder": "예: sara@example.com",
+      "emailHint": "입력하면 초대 링크가 이메일로도 전송됩니다.",
+      "emailInvalid": "유효한 이메일을 입력하거나 비워 두세요",
+      "emailSent": "{email}로 초대를 이메일로 보냈습니다",
+      "emailNotSent": "이메일을 보내지 못했습니다. 위 링크를 복사해 직접 공유하세요.",
       "cancel": "취소",
       "creating": "만드는 중...",
       "generateLink": "링크 생성",
@@ -2834,6 +2840,7 @@
         "loadFailed": "초대 목록을 불러오지 못했습니다",
         "roleInvalid": "역할은 admin, agent, viewer 중 하나여야 합니다",
         "labelTooLong": "라벨은 {max}자 이하여야 합니다",
+        "emailInvalid": "유효하지 않은 이메일입니다",
         "createFailed": "초대를 생성하지 못했습니다"
       },
       "members": {

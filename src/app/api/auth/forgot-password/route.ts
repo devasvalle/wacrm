@@ -3,8 +3,9 @@
 //
 // PASSO 3 (adaptação MySQL): substitui
 // `db.auth.resetPasswordForEmail`. Cria um token de reset
-// (válido por 1h) e "envia" o link — sem provedor de e-mail, o
-// link vai para o log do servidor (ver `src/lib/auth/mail.ts`).
+// (válido por 1h) e envia o link por e-mail (Gmail SMTP — ver
+// `src/lib/auth/mail.ts`). Sem SMTP configurado, o link vai
+// para o log do servidor como fallback.
 //
 // A resposta é sempre a mesma, exista a conta ou não — para não
 // revelar quais e-mails estão cadastrados.
@@ -33,7 +34,9 @@ export async function POST(request: Request) {
         const token = await createPasswordResetToken(user.id);
         const origin = new URL(request.url).origin;
         const url = `${origin}/auth/callback?token=${encodeURIComponent(token)}&next=${encodeURIComponent('/reset-password')}`;
-        sendAuthLink({ kind: 'password-reset', email, url });
+        // O envio é best-effort: se o e-mail falhar, o link vai
+        // para o log do servidor e a resposta continua { ok: true }.
+        await sendAuthLink({ kind: 'password-reset', email, url });
       }
     } catch (err) {
       // O pedido continua parecendo bem-sucedido — vazar erro de

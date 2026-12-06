@@ -344,27 +344,46 @@ mortos desde o passo 4 — nada errava, só ficava zerado:
 
 ## Decisões pendentes
 
-### Provedor de e-mail para reset de senha e convites — PENDENTE
+### Provedor de e-mail para reset de senha e convites — DECIDIDO (06/12/2026)
 
-O fluxo está implementado com token no banco (SHA-256, uso único,
-1h de validade): `POST /api/auth/forgot-password` cria o token e
-chama `sendAuthLink()` (`src/lib/auth/mail.ts`). **Sem SMTP
-configurado, o link é apenas registrado no log do servidor** com
-`console.warn` — o operador copia o link do log. A assinatura de
-`sendAuthLink` não muda quando o provedor for escolhido; basta
-implementar o envio real dentro de `src/lib/auth/mail.ts`.
+**Gmail via SMTP, remetente leandevas@gmail.com** (decisão do
+Leandro). Implementado em `src/lib/auth/mail.ts` com `nodemailer`
+(`smtp.gmail.com`, porta 465, SSL), credenciais só por variáveis
+de ambiente — nenhuma senha em código, exemplo ou commit.
 
-Decisão que falta: qual provedor usar (SMTP próprio, Resend,
-Brevo, Gmail etc.) e as credenciais — **nunca escrever credenciais
-reais em arquivos**; quando decidido, documentar as variáveis
-novas em `.env.local.example`.
-
-Enquanto não há provedor:
-
-- **Confirmação de e-mail desativada:** o cadastro já nasce com
-  `email_confirmed_at` preenchido e entra direto. Quando o
-  provedor for decidido, voltar a exigir confirmação em
-  `createUserWithPersonalAccount` (`src/lib/auth/users.ts`).
-- **Convites por e-mail:** a criação de convites
-  (`/api/account/invitations`) continua no passo 4; o link do
-  convite já é devolvido na resposta da API para o admin copiar.
+- **Variáveis** (`.env.local`, ver `.env.local.example`):
+  `SMTP_USER=leandevas@gmail.com` e
+  `SMTP_APP_PASSWORD=<senha de app>`.
+- **Senha de app:** o Leandro criou a senha de app no Google em
+  06/12/2026 e ela fica com ele — ele mesmo preenche
+  `SMTP_APP_PASSWORD` no `.env.local` quando for rodar. Como
+  criar outra, se precisar: Conta Google → Segurança → ativar a
+  verificação em duas etapas → "Senhas de app" → criar uma para o
+  wacrm (16 caracteres, colar sem espaços). Nunca usar a senha
+  normal do Gmail; se a senha de app vazar, revogar em "Senhas
+  de app" e gerar outra.
+- **Fluxos ligados:** `POST /api/auth/forgot-password` envia o
+  link de reset; `POST /api/account/invitations` aceita um
+  `email` opcional e envia o convite (devolve `emailSent` na
+  resposta; o diálogo "Convidar um colega" ganhou o campo de
+  e-mail opcional). O link continua na resposta do convite para
+  copiar/compartilhar no WhatsApp.
+- **Falha não quebra o login:** se o envio falhar (senha errada,
+  rede, limite do Gmail de ~500 e-mails/dia), o erro é registrado
+  e o link volta para o log do servidor; sem SMTP configurado, o
+  link vai direto para o log, como antes.
+- **Validação:** `npx tsc --noEmit` 0 erros; `npx vitest run`
+  1821 testes passando, 0 falhando (inclui 4 novos em
+  `src/lib/auth/mail.test.ts`, com o SMTP simulado).
+- **Como testar com a senha de app:** preencher `SMTP_USER` e
+  `SMTP_APP_PASSWORD` no `.env.local`, rodar `npm run dev` e
+  pedir o reset em `/login` ("esqueci a senha") com um e-mail
+  cadastrado — o link chega na caixa de entrada do
+  leandevas@gmail.com como remetente. Para o convite: em
+  Configurações → Membros → "Convidar um colega", preencher o
+  e-mail do convidado.
+- **Pendente, não bloqueia:** voltar a exigir confirmação de
+  e-mail no cadastro — hoje o cadastro já nasce com
+  `email_confirmed_at` preenchido (`createUserWithPersonalAccount`,
+  `src/lib/auth/users.ts`). Quando quiser, ligar a confirmação
+  usando o mesmo `sendAuthLink`.

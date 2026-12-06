@@ -64,6 +64,10 @@ interface CreatedInvite {
   url: string;
   role: InviteRole;
   expiresInDays: number;
+  /** E-mail informado na criação (quando houve). */
+  email?: string;
+  /** true quando o convite foi enviado por e-mail. */
+  emailSent?: boolean;
   /** Snapshotted at creation time so a later account rename can't
    *  retroactively change the wa.me message text on the result step. */
   accountName: string;
@@ -80,6 +84,7 @@ export function InviteMemberDialog({
   const [role, setRole] = useState<InviteRole>('agent');
   const [expiry, setExpiry] = useState<string>('7');
   const [label, setLabel] = useState('');
+  const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<CreatedInvite | null>(null);
 
@@ -87,6 +92,7 @@ export function InviteMemberDialog({
     setRole('agent');
     setExpiry('7');
     setLabel('');
+    setEmail('');
     setResult(null);
     setSubmitting(false);
   }
@@ -103,6 +109,17 @@ export function InviteMemberDialog({
       toast.error(t('labelTooLong', { max: MAX_LABEL_LEN }));
       return;
     }
+    // E-mail opcional: quando informado, o servidor também envia
+    // o link do convite por e-mail. Mesmo regex do servidor.
+    const trimmedEmail = email.trim();
+    if (
+      trimmedEmail !== '' &&
+      (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail) ||
+        trimmedEmail.length > 254)
+    ) {
+      toast.error(t('emailInvalid'));
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await fetch('/api/account/invitations', {
@@ -112,6 +129,7 @@ export function InviteMemberDialog({
           role,
           expiresInDays: Number(expiry),
           label: trimmedLabel || undefined,
+          email: trimmedEmail || undefined,
         }),
       });
 
@@ -124,12 +142,15 @@ export function InviteMemberDialog({
       const data = (await res.json()) as {
         url: string;
         expiresInDays: number;
+        emailSent?: boolean;
       };
 
       setResult({
         url: data.url,
         role,
         expiresInDays: data.expiresInDays,
+        email: trimmedEmail || undefined,
+        emailSent: data.emailSent,
         // Snapshot the account name into the result so the wa.me
         // share message has team context. Falls back to a generic
         // string if `account` hasn't loaded yet (shouldn't happen
@@ -246,6 +267,14 @@ export function InviteMemberDialog({
                 <MessageCircle className="size-4" />
                 {t('sendViaWhatsApp')}
               </a>
+
+              {result.email && (
+                <div className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
+                  {result.emailSent
+                    ? t('emailSent', { email: result.email })
+                    : t('emailNotSent')}
+                </div>
+              )}
             </div>
 
             <DialogFooter className="bg-popover border-border">
@@ -320,6 +349,24 @@ export function InviteMemberDialog({
                 />
                 <p className="text-xs text-muted-foreground">
                   {t('labelHint')}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label className="text-muted-foreground">
+                  {t('emailLabel')}{' '}
+                  <span className="text-xs text-muted-foreground">{t('optional')}</span>
+                </Label>
+                <Input
+                  type="email"
+                  placeholder={t('emailPlaceholder')}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  maxLength={254}
+                  className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t('emailHint')}
                 </p>
               </div>
             </div>

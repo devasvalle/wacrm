@@ -21,6 +21,7 @@ import { NextResponse } from "next/server";
 import { db } from '@/lib/db/query-builder';
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { sendAuthLink } from "@/lib/auth/mail";
 import {
   clampExpiryDays,
   generateInviteToken,
@@ -183,7 +184,7 @@ export async function POST(request: Request) {
     if (!limit.success) return rateLimitResponse(limit);
 
     const body = (await request.json().catch(() => null)) as
-      | { role?: unknown; expiresInDays?: unknown; label?: unknown }
+      | { role?: unknown; expiresInDays?: unknown; label?: unknown; email?: unknown }
       | null;
 
     const role = body?.role;
@@ -218,6 +219,25 @@ export async function POST(request: Request) {
       label = trimmed === "" ? null : trimmed;
     }
 
+    // E-mail opcional do convidado: se informado, o link também
+    // é enviado por e-mail (Gmail SMTP — ver src/lib/auth/mail.ts).
+    // Sem e-mail, o fluxo continua só com o link na resposta,
+    // como antes.
+    let inviteEmail: string | null = null;
+    if (typeof body?.email === 'string' && body.email.trim() !== '') {
+      const candidate = body.email.trim().toLowerCase();
+      if (
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate) ||
+        candidate.length > 254
+      ) {
+        return NextResponse.json(
+          { error: t('account.invitations.emailInvalid') },
+          { status: 400 },
+        );
+      }
+      inviteEmail = candidate;
+    }
+
     const { token, hash } = generateInviteToken();
 
     const { data, error } = await db
@@ -241,13 +261,24 @@ export async function POST(request: Request) {
       );
     }
 
+    const url = inviteUrl(token, getBaseUrl(request));
+
+    // Best-effort: se o e-mail falhar, o convite continua válido
+    // e o link segue na resposta para o admin copiar ou mandar
+    // pelo WhatsApp — a criação nunca falha por causa do e-mail.
+    let emailSent = false;
+    if (inviteEmail) {
+      emailSent = await sendAuthLink({ kind: 'invite', email: inviteEmail, url });
+    }
+
     return NextResponse.json(
       {
         invitation: data,
         // Plaintext payload — visible to the admin exactly once.
         token,
-        url: inviteUrl(token, getBaseUrl(request)),
+        url,
         expiresInDays: expiryDays,
+        emailSent,
       },
       { status: 201 },
     );

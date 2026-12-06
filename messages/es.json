@@ -1689,6 +1689,12 @@
       "optional": "(opcional)",
       "labelPlaceholder": "p. ej. Sara — equipo de soporte",
       "labelHint": "Te ayuda a recordar a quién enviaste el enlace en la lista de pendientes de abajo.",
+      "emailLabel": "Correo del invitado",
+      "emailPlaceholder": "ej.: sara@ejemplo.com",
+      "emailHint": "Si se indica, el enlace de invitación también se envía por correo.",
+      "emailInvalid": "Ingresa un correo válido o déjalo en blanco",
+      "emailSent": "Invitación enviada por correo a {email}",
+      "emailNotSent": "No se pudo enviar el correo: copia el enlace de arriba y compártelo manualmente.",
       "cancel": "Cancelar",
       "creating": "Creando...",
       "generateLink": "Generar enlace",
@@ -2834,6 +2840,7 @@
         "loadFailed": "Error al cargar las invitaciones",
         "roleInvalid": "El rol debe ser admin, agent o viewer",
         "labelTooLong": "La etiqueta debe tener {max} caracteres o menos",
+        "emailInvalid": "Correo electrónico inválido",
         "createFailed": "Error al crear la invitación"
       },
       "members": {
