@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder';
 
 export const OVERVIEW_RANGES = [1, 7, 30, 90] as const
 export type OverviewRange = (typeof OVERVIEW_RANGES)[number]
@@ -174,11 +174,17 @@ export function browserTimeZone(): string {
 }
 
 export async function loadOverview(
-  db: SupabaseClient,
+  db: DbClient,
   days: OverviewRange,
   timeZone: string,
+  accountId?: string,
 ): Promise<DashboardOverview> {
-  const { data, error } = await db.rpc('dashboard_overview', { p_days: days, p_tz: timeZone })
+  // PASSO 4: o RPC exige `_account_id` — sem RLS, a conta vem do chamador.
+  const { data, error } = await db.rpc('dashboard_overview', {
+    p_days: days,
+    p_tz: timeZone,
+    _account_id: accountId,
+  })
   if (error) throw error
   return data as DashboardOverview
 }

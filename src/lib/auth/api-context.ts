@@ -1,35 +1,40 @@
 // ============================================================
-// Public API authentication — resolve a request's API key into an
-// account context.
+// Autenticação da API pública — resolve a chave de API da
+// requisição num contexto de conta.
 //
-// This is the machine-to-machine counterpart of `getCurrentAccount`
-// (cookie session → account). Where the dashboard authenticates a
-// human via Supabase cookies, the public API authenticates a caller
+// É a contraparte máquina-a-máquina de `getCurrentAccount`
+// (sessão por cookie → conta). Onde o dashboard autentica um
+// humano via cookie de sessão, a API pública autentica o chamador
 // via `Authorization: Bearer wacrm_live_…`.
 //
-// Calling convention — every `/api/v1` route does:
+// PASSO 3 (adaptação MySQL): o cliente service-role do Supabase
+// saiu. A busca da chave é SQL direto no MySQL (`@/lib/api-keys/
+// store`); o contexto agora carrega `db` (a função de query) em
+// vez do cliente Supabase. As rotas /api/v1 que usavam
+// `db.from(...)` serão convertidas para SQL no passo 4.
+//
+// Convenção de chamada — toda rota `/api/v1` faz:
 //
 //   try {
 //     const ctx = await requireApiKey(request, "messages:send");
-//     // ctx.supabase   — service-role client (no user session exists)
-//     // ctx.accountId  — the key's account; scope every query by it
-//     // ctx.scopes     — granted scopes
-//     // ctx.keyId      — for logging / the rate-limit bucket
+//     // ctx.db        — função de query MySQL; filtrar por accountId
+//     // ctx.accountId — a conta da chave; filtrar toda query por ela
+//     // ctx.scopes    — escopos concedidos
+//     // ctx.keyId     — para logs / o bucket de rate-limit
 //   } catch (err) {
-//     return toApiErrorResponse(err);   // maps ApiError → envelope
+//     return toApiErrorResponse(err);   // mapeia ApiError → envelope
 //   }
 //
-// Why a service-role client: an API caller has no Supabase session,
-// so there's no `auth.uid()` for RLS to match. The key lookup itself
-// establishes the account; from there every downstream query MUST be
-// explicitly filtered by `ctx.accountId` (the same discipline the
-// dashboard's send route already follows). The key never escalates
-// past its own account because the account is fixed at lookup time.
+// Por que filtrar por accountId: um chamador de API não tem
+// sessão de usuário, então não há `auth.uid()` para o RLS usar
+// (e o MySQL nem tem RLS). A busca da chave estabelece a conta;
+// daí em diante toda query DEVE ser filtrada explicitamente por
+// `ctx.accountId`. A chave nunca escala além da própria conta
+// porque a conta é fixada no momento da busca.
 // ============================================================
 
-import type { SupabaseClient } from '@supabase/supabase-js';
-
-import { supabaseAdmin } from '@/lib/flows/admin-client';
+import { query } from '@/lib/db';
+import { db } from '@/lib/db/query-builder';
 import { findActiveKeyByHash, touchLastUsed } from '@/lib/api-keys/store';
 import { hashApiKey, looksLikeApiKey } from '@/lib/api-keys/keys';
 import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
@@ -37,24 +42,24 @@ import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
 
 export interface ApiKeyContext {
-  /** Discriminant — lets shared logic tell key auth from cookie auth. */
+  /** Discriminante — deixa a lógica compartilhada distinguir auth por chave de auth por cookie. */
   authType: 'api_key';
-  /** Service-role Supabase client. RLS-bypassing; scope by accountId. */
-  supabase: SupabaseClient;
-  /** The account this key belongs to. */
+  /** Função de query MySQL. Sem sessão de usuário: filtrar por accountId. */
+  db: typeof query;
+  /** A conta a que esta chave pertence. */
   accountId: string;
-  /** The key row id — for audit logging and the rate-limit bucket. */
+  /** Id da linha da chave — para logs de auditoria e o bucket de rate-limit. */
   keyId: string;
-  /** Scopes granted to this key. */
+  /** Escopos concedidos à chave. */
   scopes: string[];
-  /** Who minted the key (null if that user was later removed). */
+  /** Quem criou a chave (null se esse usuário foi removido depois). */
   createdBy: string | null;
 }
 
 /**
- * Extract the bearer token from the `Authorization` header.
- * Tolerates the `Bearer ` prefix being absent (some clients send the
- * bare key) but requires the value to look like one of our keys.
+ * Extrai o bearer token do cabeçalho `Authorization`.
+ * Tolera a ausência do prefixo `Bearer ` (alguns clientes mandam
+ * a chave pura), mas exige que o valor pareça uma das nossas chaves.
  */
 function extractKey(request: Request): string | null {
   const header = request.headers.get('authorization');
@@ -64,16 +69,16 @@ function extractKey(request: Request): string | null {
 }
 
 /**
- * Authenticate a public-API request and (optionally) enforce a
- * single scope. Throws an `ApiError` (mapped to the envelope by
- * `toApiErrorResponse`) on any failure:
+ * Autentica uma requisição da API pública e (opcionalmente) exige
+ * um único escopo. Lança `ApiError` (mapeado ao envelope por
+ * `toApiErrorResponse`) em qualquer falha:
  *
- *   401 unauthorized — no key, malformed, unknown, revoked, expired
- *   403 forbidden    — valid key without the required scope
- *   429 rate_limited — per-key budget exhausted
+ *   401 unauthorized — sem chave, malformada, desconhecida, revogada, vencida
+ *   403 forbidden    — chave válida sem o escopo exigido
+ *   429 rate_limited — orçamento por chave esgotado
  *
- * On success, bumps `last_used_at` (fire-and-forget) and returns the
- * account context.
+ * Em caso de sucesso, atualiza `last_used_at` (fire-and-forget) e
+ * devolve o contexto da conta.
  */
 export async function requireApiKey(
   request: Request,
@@ -86,14 +91,14 @@ export async function requireApiKey(
 
   const row = await findActiveKeyByHash(hashApiKey(presented));
   if (!row) {
-    // Covers unknown, revoked, and expired keys alike — we don't
-    // distinguish them on the wire so a probe can't learn whether a
-    // key ever existed.
+    // Cobre chaves desconhecidas, revogadas e vencidas — não
+    // distinguimos na rede, para uma sondagem não aprender se a
+    // chave chegou a existir.
     throw unauthorized();
   }
 
-  // Rate-limit per key, before the scope check, so an unauthorized-
-  // scope caller still can't hammer the endpoint for free.
+  // Rate-limit por chave, antes da checagem de escopo, para um
+  // chamador sem escopo não poder martelar o endpoint de graça.
   const limit = checkRateLimit(`apikey:${row.id}`, RATE_LIMITS.publicApi);
   if (!limit.success) {
     throw rateLimited(limit);
@@ -107,7 +112,7 @@ export async function requireApiKey(
 
   return {
     authType: 'api_key',
-    supabase: supabaseAdmin(),
+    db: query,
     accountId: row.account_id,
     keyId: row.id,
     scopes: row.scopes,

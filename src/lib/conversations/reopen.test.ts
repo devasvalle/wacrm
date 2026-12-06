@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DbClient } from '@/lib/db/query-builder';
 import { reopenClosedConversation } from './reopen'
 
 /**
@@ -40,7 +40,7 @@ function stubClient(error: { message: string } | null = null) {
     },
   }
 
-  return { client: client as unknown as SupabaseClient, calls }
+  return { client: client as unknown as DbClient, calls }
 }
 
 describe('reopenClosedConversation', () => {
@@ -55,7 +55,7 @@ describe('reopenClosedConversation', () => {
     expect(reopened).toBe(true)
     expect(calls).toHaveLength(1)
     expect(calls[0].table).toBe('conversations')
-    expect(calls[0].payload).toMatchObject({ status: 'open' })
+    expect(calls[0].payload).toMatchObject({ status: 'open', closed_at: null })
     expect(calls[0].payload).toHaveProperty('updated_at')
   })
 

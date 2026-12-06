@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import type {
   Automation,
   AutomationLogStepResult,
@@ -993,6 +994,17 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         .update({ status: 'closed', updated_at: new Date().toISOString() })
         .eq('account_id', args.automation.account_id)
         .eq('contact_id', args.contactId)
+      // `stamp_conversation_closed_at` (059): o trigger carimbava
+      // `closed_at` na transição para 'closed'. Sem ele, o UPDATE
+      // acima deixa NULL e o dashboard nunca conta a conversa como
+      // resolvida. Só carimba quem ainda não tem (reabrir limpa).
+      await db
+        .from('conversations')
+        .update({ closed_at: new Date().toISOString() })
+        .eq('account_id', args.automation.account_id)
+        .eq('contact_id', args.contactId)
+        .eq('status', 'closed')
+        .is('closed_at', null)
       return 'conversation closed'
     }
 

@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder';
 
 /**
  * Re-open a closed conversation because the customer wrote again
@@ -17,7 +17,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  * gets the same behaviour for free.
  */
 export async function reopenClosedConversation(
-  db: SupabaseClient,
+  db: DbClient,
   conversation: { id: string; status?: string | null },
 ): Promise<boolean> {
   // Nothing to do for open/pending threads, which is the common case —
@@ -26,7 +26,14 @@ export async function reopenClosedConversation(
 
   const { error } = await db
     .from('conversations')
-    .update({ status: 'open', updated_at: new Date().toISOString() })
+    .update({
+      status: 'open',
+      // `stamp_conversation_closed_at` (059): sair de 'closed'
+      // limpa o carimbo, senão o dashboard seguiria contando a
+      // conversa como resolvida.
+      closed_at: null,
+      updated_at: new Date().toISOString(),
+    })
     .eq('id', conversation.id)
     // Re-checked in SQL, not just in the `if` above: the caller's row was
     // read earlier in the request, so two concurrent inbound deliveries

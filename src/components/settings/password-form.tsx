@@ -4,7 +4,6 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, KeyRound } from 'lucide-react';
 
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,7 +22,6 @@ const MIN_PASSWORD = 8;
 export function PasswordForm() {
   const t = useTranslations('Settings.profile');
   const { profile } = useAuth();
-  const supabase = createClient();
 
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -49,24 +47,20 @@ export function PasswordForm() {
     setSaving(true);
 
     try {
-      // Supabase doesn't expose a "verify password without issuing a
-      // session" API, so we re-authenticate with the provided current
-      // password. If it matches, the session refreshes silently; if it
-      // doesn't, we abort before calling updateUser.
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: profile.email,
-        password: current,
+      // A senha atual é conferida no servidor antes da troca (a rota
+      // /api/auth/change-password aceita `current_password`).
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_password: current, password: next }),
       });
-      if (signInError) {
+      if (res.status === 401) {
         toast.error(t('currentPasswordIncorrect'));
         return;
       }
-
-      const { error: updateError } = await supabase.auth.updateUser({
-        password: next,
-      });
-      if (updateError) {
-        toast.error(t('passwordUpdateFailed', { message: updateError.message }));
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        toast.error(t('passwordUpdateFailed', { message: body.error ?? res.status }));
         return;
       }
 

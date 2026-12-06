@@ -2,10 +2,8 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { CURRENCIES } from "@/lib/currency";
-import { contactSearchFilter } from "@/lib/contacts/search-filter";
 import {
   CONTACT_PICKER_LIMIT,
   withSelectedContact,
@@ -59,7 +57,6 @@ export function DealForm({
   onSaved,
 }: DealFormProps) {
   const t = useTranslations("Pipelines.form");
-  const supabase = createClient();
   const { accountId, defaultCurrency } = useAuth();
 
   const [title, setTitle] = useState("");
@@ -122,33 +119,33 @@ export function DealForm({
     if (!open) return;
     let cancelled = false;
     (async () => {
-      const p = await supabase.from("profiles").select("*").order("full_name");
-      if (cancelled) return;
-      setProfiles((p.data ?? []) as Profile[]);
+      const res = await fetch('/api/account/members');
+      const body = await res.json().catch(() => ({}));
+      if (cancelled || !res.ok) return;
+      setProfiles(
+        ((body.members ?? []) as Array<{ user_id: string; full_name: string | null; email: string }>).map(
+          (m) => ({ id: m.user_id, user_id: m.user_id, full_name: m.full_name ?? m.email, email: m.email }),
+        ) as Profile[],
+      );
     })();
     return () => {
       cancelled = true;
     };
-  }, [open, supabase]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !accountId) return;
     const seq = ++contactSearchSeq.current;
     const timer = setTimeout(async () => {
-      let query = supabase
-        .from("contacts")
-        .select("*")
-        .eq("account_id", accountId)
-        .order("name")
-        .limit(CONTACT_PICKER_LIMIT);
-      const filter = contactSearchFilter(contactSearch);
-      if (filter) query = query.or(filter);
-      const { data, error } = await query;
-      if (seq !== contactSearchSeq.current || error) return;
-      setContacts((data ?? []) as Contact[]);
+      const params = new URLSearchParams({ page: '0' });
+      if (contactSearch.trim()) params.set('search', contactSearch.trim());
+      const res = await fetch(`/api/internal/contacts?${params}`);
+      const body = await res.json().catch(() => ({}));
+      if (seq !== contactSearchSeq.current || !res.ok) return;
+      setContacts(((body.contacts ?? []) as Contact[]).slice(0, CONTACT_PICKER_LIMIT));
     }, contactSearch ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [open, accountId, contactSearch, supabase]);
+  }, [open, accountId, contactSearch]);
 
   const contactOptions = withSelectedContact(
     contacts,
@@ -167,20 +164,15 @@ export function DealForm({
     }
     let cancelled = false;
     (async () => {
-      const { data } = await supabase
-        .from("conversations")
-        .select("*")
-        .eq("contact_id", contactId)
-        .order("last_message_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (cancelled) return;
-      setLinkedConversation((data as Conversation | null) ?? null);
+      const res = await fetch(`/api/internal/contacts/${contactId}/conversation`);
+      const body = await res.json().catch(() => ({}));
+      if (cancelled || !res.ok) return;
+      setLinkedConversation((body.conversation as Conversation | null) ?? null);
     })();
     return () => {
       cancelled = true;
     };
-  }, [open, contactId, supabase]);
+  }, [open, contactId]);
 
   async function handleSave() {
     if (!title.trim() || !contactId || !stageId) {
@@ -202,34 +194,28 @@ export function DealForm({
     };
 
     if (deal) {
-      const { error } = await supabase
-        .from("deals")
-        .update(payload)
-        .eq("id", deal.id);
-      if (error) {
+      const res = await fetch(`/api/internal/pipelines/deals/${deal.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
         toast.error(t("toastFailedSave"));
         setSaving(false);
         return;
       }
     } else {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
-      if (!user) {
-        toast.error(t("toastNotSignedIn"));
-        setSaving(false);
-        return;
-      }
       if (!accountId) {
         toast.error(t("toastNotLinked"));
         setSaving(false);
         return;
       }
-      const { error } = await supabase
-        .from("deals")
-        .insert({ ...payload, user_id: user.id, account_id: accountId, status: "open" });
-      if (error) {
+      const res = await fetch('/api/internal/pipelines/deals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
         toast.error(t("toastFailedCreate"));
         setSaving(false);
         return;
@@ -245,12 +231,13 @@ export function DealForm({
   async function handleStatusChange(status: DealStatus) {
     if (!deal) return;
     setStatusAction(status);
-    const { error } = await supabase
-      .from("deals")
-      .update({ status })
-      .eq("id", deal.id);
+    const res = await fetch(`/api/internal/pipelines/deals/${deal.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
     setStatusAction(null);
-    if (error) {
+    if (!res.ok) {
       toast.error(t("toastFailedStatus"));
       return;
     }
@@ -264,9 +251,11 @@ export function DealForm({
   async function handleDelete() {
     if (!deal) return;
     setDeleting(true);
-    const { error } = await supabase.from("deals").delete().eq("id", deal.id);
+    const res = await fetch(`/api/internal/pipelines/deals/${deal.id}`, {
+      method: 'DELETE',
+    });
     setDeleting(false);
-    if (error) {
+    if (!res.ok) {
       toast.error(t("toastFailedDelete"));
       return;
     }

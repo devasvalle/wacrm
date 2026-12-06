@@ -1,16 +1,10 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder';
 
-// Lazy, shared service-role client for automation engine work.
-// Mirrors the pattern used by the webhook handler
-// (src/app/api/whatsapp/webhook/route.ts).
-let _adminClient: SupabaseClient | null = null
-
-export function supabaseAdmin(): SupabaseClient {
-  if (!_adminClient) {
-    _adminClient = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    )
-  }
-  return _adminClient
+// PASSO 4 (adaptação MySQL): não há mais service-role do Supabase.
+// O "admin" agora é o cliente MySQL direto — sem RLS, quem chama
+// filtra por `account_id` (o webhook e os engines sempre fazem
+// isso). Mantido o nome `supabaseAdmin` para não churnar os ~40
+// chamadores; ele devolve o `DbClient` compartilhado.
+export function supabaseAdmin(): DbClient {
+  return db;
 }

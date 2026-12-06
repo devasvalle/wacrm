@@ -1,38 +1,69 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder';
 import { groupInboundMessages } from './activity-grouping'
 import type { ActivityItem } from './types'
 import { getT } from '@/lib/i18n/translate'
 
 const BROADCAST_STATUS_KEYS = new Set(['draft', 'scheduled', 'sending', 'sent', 'failed'])
 
-type DB = SupabaseClient
+type DB = DbClient
 
-export async function loadActivity(db: DB, limit = 20): Promise<ActivityItem[]> {
+export async function loadActivity(
+  db: DB,
+  limit = 20,
+  accountId?: string,
+): Promise<ActivityItem[]> {
+  // PASSO 4: sem RLS, cada leitura filtra por `account_id`. `messages`
+  // não tem `account_id` — o escopo vem pelas conversas da conta
+  // (as 100 mais recentes cobrem o feed de 40 mensagens).
+  const convIds =
+    accountId === undefined
+      ? null
+      : (
+          await db
+            .from<{ id: string }>('conversations')
+            .select('id')
+            .eq('account_id', accountId)
+            .order('last_message_at', { ascending: false })
+            .limit(100)
+        ).data?.map((c) => c.id) ?? []
+  const msgsQuery = db
+    .from('messages')
+    .select('id, content_text, sender_type, created_at, conversation_id, conversations(contact_id, contacts(name, phone))')
+    .eq('sender_type', 'customer')
+    .order('created_at', { ascending: false })
+    .limit(40)
+  if (convIds !== null) {
+    if (convIds.length === 0) {
+      // Sem conversas, não há mensagens — evita o `IN ()` vazio.
+      msgsQuery.in('conversation_id', ['__none__'])
+    } else {
+      msgsQuery.in('conversation_id', convIds)
+    }
+  }
+  const accountFilter = (q: ReturnType<DB['from']>) =>
+    accountId === undefined ? q : q.eq('account_id', accountId)
   const [msgs, contacts, deals, broadcasts, autoLogs] = await Promise.all([
-    db
-      .from('messages')
-      .select('id, content_text, sender_type, created_at, conversation_id, conversations(contact_id, contacts(name, phone))')
-      .eq('sender_type', 'customer')
-      .order('created_at', { ascending: false })
-      .limit(40),
-    db
-      .from('contacts')
-      .select('id, name, phone, created_at')
+    msgsQuery,
+    accountFilter(
+      db.from('contacts').select('id, name, phone, created_at'),
+    )
       .order('created_at', { ascending: false })
       .limit(10),
-    db
-      .from('deals')
-      .select('id, title, updated_at, stage:pipeline_stages(name)')
+    accountFilter(
+      db.from('deals').select('id, title, updated_at, stage:pipeline_stages(name)'),
+    )
       .order('updated_at', { ascending: false })
       .limit(10),
-    db
-      .from('broadcasts')
-      .select('id, name, status, total_recipients, created_at')
+    accountFilter(
+      db.from('broadcasts').select('id, name, status, total_recipients, created_at'),
+    )
       .order('created_at', { ascending: false })
       .limit(5),
-    db
-      .from('automation_logs')
-      .select('id, trigger_event, status, created_at, automation:automations(name), contact:contacts(name, phone)')
+    accountFilter(
+      db
+        .from('automation_logs')
+        .select('id, trigger_event, status, created_at, automation:automations(name), contact:contacts(name, phone)'),
+    )
       .order('created_at', { ascending: false })
       .limit(10),
   ])

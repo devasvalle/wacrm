@@ -10,8 +10,8 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { createClient } from "@/lib/supabase/client";
-import type { User } from "@supabase/supabase-js";
+import { createClient } from '@/lib/session/client';
+import type { BrowserSessionUser as User } from "@/lib/session/client";
 import { DEFAULT_CURRENCY } from "@/lib/currency";
 import {
   canEditSettings as canEditSettingsFor,
@@ -35,6 +35,7 @@ interface Profile {
   beta_features: string[];
   account_id: string | null;
   account_role: AccountRole | null;
+  created_at: string | null;
 }
 
 interface AccountSummary {
@@ -152,6 +153,7 @@ interface ProfileRow {
   beta_features: string[] | null;
   account_id: string | null;
   account_role: string | null;
+  created_at: string | null;
 }
 
 /**
@@ -180,35 +182,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Shared across init, auth-state-change listener, and the exposed
   // refreshProfile() callback. Reads the current session's user id and
-  // pulls the matching profile row along with its account summary.
+  // pulls the matching profile row along with its account summary from
+  // GET /api/internal/auth/profile (passo 4: o navegador não lê mais
+  // o banco direto).
   const fetchProfile = useCallback(async (userId: string) => {
-    const supabase = createClient();
     setProfileLoading(true);
     setStatusDetail(null);
     lastFetchedUserIdRef.current = userId;
     try {
       let data: ProfileRow | null = null;
       for (let attempt = 1; ; attempt++) {
-        const result = await supabase
-          .from("profiles")
-          .select(
-            "id, full_name, email, avatar_url, role, beta_features, account_id, account_role",
-          )
-          .eq("user_id", userId)
-          .maybeSingle();
-
-        if (!result.error) {
-          data = result.data;
+        const res = await fetch('/api/internal/auth/profile');
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) {
+          data = (body.profile ?? null) as ProfileRow | null;
+          // O resumo da conta vem na mesma resposta.
+          var accountRow: AccountSummary | null = body.account
+            ? {
+                id: body.account.id,
+                name: body.account.name,
+                default_currency:
+                  body.account.default_currency ?? DEFAULT_CURRENCY,
+              }
+            : null;
           break;
         }
 
-        const error = result.error;
-        console.error("[AuthProvider] fetchProfile error:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
+        const message = body.error ?? `profile fetch failed (${res.status})`;
+        console.error('[AuthProvider] fetchProfile error:', message);
         // One hiccup here used to lock the session read-only for good:
         // the profile stayed null, so every `useCan` gate answered
         // false and no page offered a way to recover (issue #471).
@@ -218,46 +219,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           continue;
         }
         lastFetchedUserIdRef.current = null;
-        setStatusDetail(error.message);
+        setStatusDetail(message);
         return;
       }
 
       if (data) {
-        // Load the account with a plain lookup by id instead of an
-        // embedded FK join. The embed (`account:accounts!inner(...)`)
-        // forces PostgREST to resolve the profiles.account_id →
-        // accounts.id relationship from its schema cache; a stale cache
-        // (common right after a migration adds the FK) makes it fail
-        // hard with PGRST200 and blanks the whole profile — the user
-        // then loses account context everywhere (issue #294). A point
-        // lookup by id needs no relationship inference, so the profile
-        // (with account_id / account_role) still resolves even if the
-        // account name lookup itself can't.
-        let accountRow: AccountSummary | null = null;
-        if (data.account_id) {
-          const { data: account, error: accountErr } = await supabase
-            .from("accounts")
-            // default_currency added in migration 021; narrowed to the
-            // USD fallback below for older schemas where it reads null.
-            .select("id, name, default_currency")
-            .eq("id", data.account_id)
-            .maybeSingle();
-          if (accountErr) {
-            console.error("[AuthProvider] fetchAccount error:", {
-              message: accountErr.message,
-              details: accountErr.details,
-              hint: accountErr.hint,
-              code: accountErr.code,
-            });
-          } else if (account) {
-            accountRow = {
-              id: account.id,
-              name: account.name,
-              default_currency: account.default_currency ?? DEFAULT_CURRENCY,
-            };
-          }
-        }
-
         // Narrow the DB enum into our AccountRole union. The DB
         // constraint should make this unconditional, but a future
         // migration that broadens the enum without updating TS would
@@ -280,6 +246,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           beta_features: data.beta_features ?? [],
           account_id: data.account_id ?? null,
           account_role: accountRole,
+          created_at: data.created_at ?? null,
         });
         setAccount(accountRow);
         if (!data.account_id || !accountRole) {
@@ -321,10 +288,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const {
           data: { session },
-          error,
         } = await supabase.auth.getSession();
-
-        if (error) console.error("[AuthProvider] getSession error:", error.message);
 
         if (!mounted) return;
         const currentUser = session?.user ?? null;

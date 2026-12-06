@@ -3,7 +3,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { createClient } from "@/lib/supabase/client";
 import type { Message } from "@/types";
 import {
   DEFAULT_NOTIFICATION_LABELS,
@@ -37,13 +36,10 @@ export function useBrowserNotifyPref(): boolean {
  * per signed-in dashboard tab (the dashboard shell does this via
  * <BrowserNotificationsListener />) so alerts fire on any page.
  *
- * Listens for realtime INSERTs on `messages` — RLS scopes the stream to
- * the caller's account, same as useTotalUnread / useRealtime. Only
- * live events are considered: there is no initial fetch, so an existing
- * backlog never produces a burst of alerts on page load.
- *
- * Own channel name so it coexists with the inbox page's subscription
- * and the sidebar's unread counters.
+ * Passo 4 (MySQL): sem Realtime — polling de mensagens recentes a
+ * cada 30 s. Só eventos ao vivo são considerados: o `since` inicial é
+ * o instante da montagem, então um backlog existente nunca produz uma
+ * rajada de alertas ao carregar a página.
  *
  * Fires only while a dashboard tab is open — there is no service worker
  * or Web Push here, so a closed browser stays quiet.
@@ -77,20 +73,20 @@ export function useBrowserNotifications(): void {
     if (!enabled) return;
     if (getNotificationPermission() === "unsupported") return;
 
-    const supabase = createClient();
     let cancelled = false;
+    // Só mensagens a partir da montagem — nada de backlog.
+    let since = new Date().toISOString();
 
     const notify = async (msg: Message) => {
       // One small select to put the contact's name in the title. A
       // failure here just means the generic fallback title.
-      const { data } = await supabase
-        .from("conversations")
-        .select("contact:contacts(name, wa_username, phone)")
-        .eq("id", msg.conversation_id)
-        .maybeSingle();
-      if (cancelled) return;
+      const res = await fetch(
+        `/api/internal/inbox/conversations/${msg.conversation_id}`,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (cancelled || !res.ok) return;
 
-      const contact = (data as {
+      const contact = (data.conversation as {
         contact?: { name?: string | null; wa_username?: string | null; phone?: string | null } | null;
       } | null)?.contact;
       const { title, body } = buildNotificationContent(
@@ -119,16 +115,22 @@ export function useBrowserNotifications(): void {
       }
     };
 
-    const channel = supabase
-      .channel("browser-notifications")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "messages" },
-        (payload) => {
-          // Re-check every time: the user can revoke permission in the
-          // browser without the preference flipping.
-          if (getNotificationPermission() !== "granted") return;
-          const msg = payload.new as Message;
+    const poll = async () => {
+      if (cancelled) return;
+      // Re-check every time: the user can revoke permission in the
+      // browser without the preference flipping.
+      if (getNotificationPermission() !== "granted") return;
+      try {
+        const res = await fetch(
+          `/api/internal/inbox/recent-messages?since=${encodeURIComponent(since)}`,
+        );
+        const body = await res.json().catch(() => ({}));
+        if (cancelled || !res.ok) return;
+        const messages = (body.messages ?? []) as Message[];
+        if (messages.length > 0) {
+          since = messages[messages.length - 1].created_at;
+        }
+        for (const msg of messages) {
           const shouldNotify = shouldNotifyForMessage(msg, {
             documentVisible: document.visibilityState === "visible",
             viewingConversationId: viewedConversationFromLocation(
@@ -137,15 +139,20 @@ export function useBrowserNotifications(): void {
             ),
             seen: seenRef.current,
           });
-          if (!shouldNotify) return;
+          if (!shouldNotify) continue;
           void notify(msg);
-        },
-      )
-      .subscribe();
+        }
+      } catch {
+        // Best-effort: a próxima rodada tenta de novo.
+      }
+    };
+
+    void poll();
+    const timer = setInterval(poll, 30_000);
 
     return () => {
       cancelled = true;
-      supabase.removeChannel(channel);
+      clearInterval(timer);
     };
   }, [enabled, router]);
 }

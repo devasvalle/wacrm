@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'

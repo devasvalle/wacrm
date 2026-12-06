@@ -1,20 +1,21 @@
 // ============================================================
-// API key store — the *auth-path* data access for public API keys.
+// API key store — o acesso a dados do *caminho de auth* das
+// chaves da API pública.
 //
-// Only the read side lives here, and deliberately so: it runs with
-// the service-role client because a public-API caller has no Supabase
-// session, so RLS (which keys off `auth.uid()`) can't scope the
-// lookup. The management side (list / create / revoke) runs in the
-// dashboard under a real cookie session and goes through the RLS
-// client *inline* in the route handlers — same pattern as
-// `/api/account/invitations`. Keeping the RLS-bypassing surface tiny
-// and read-only here makes it easy to audit.
+// PASSO 3 (adaptação MySQL): o cliente service-role do Supabase
+// saiu — a busca agora é SQL direto no MySQL. Só o lado de
+// leitura vive aqui, e de propósito: o chamador da API pública
+// não tem sessão de usuário, então o isolamento por conta vem da
+// própria chave (o hash é a credencial que estabelece a conta).
+// O lado de gestão (listar / criar / revogar) roda no dashboard
+// sob sessão real e será convertido no passo 4.
+//
 // ============================================================
 
-import { supabaseAdmin } from '@/lib/flows/admin-client';
+import { query, queryOne } from '@/lib/db';
 import { ApiError } from '@/lib/api/v1/respond';
 
-/** Shape of an `api_keys` row as the auth path consumes it. */
+/** Formato de uma linha de `api_keys` como o caminho de auth a consome. */
 export interface ApiKeyRow {
   id: string;
   account_id: string;
@@ -26,23 +27,31 @@ export interface ApiKeyRow {
 }
 
 /**
- * Look up an *active* key by its SHA-256 hash. Returns null if no
- * row matches, or if the matching row is revoked or expired — so
- * callers never have to re-check liveness. Uses the service-role
- * client (RLS-bypassing); the hash is the only credential, so this
- * is the moment that establishes the caller's account.
+ * Busca uma chave *ativa* pelo hash SHA-256. Devolve null quando
+ * não há linha, ou quando ela está revogada ou vencida — quem
+ * chama nunca precisa re-checar a validade. Os `scopes` vêm como
+ * JSON no MySQL e são decodificados aqui.
  */
 export async function findActiveKeyByHash(
   hash: string
 ): Promise<ApiKeyRow | null> {
-  const { data, error } = await supabaseAdmin()
-    .from('api_keys')
-    .select('id, account_id, created_by, name, scopes, expires_at, revoked_at')
-    .eq('key_hash', hash)
-    .maybeSingle();
-
-  if (error) {
-    console.error('[api-keys/store] lookup error:', error.message);
+  let data: {
+    id: string;
+    account_id: string;
+    created_by: string | null;
+    name: string;
+    scopes: string | string[];
+    expires_at: Date | string | null;
+    revoked_at: Date | string | null;
+  } | null;
+  try {
+    data = await queryOne(
+      `SELECT id, account_id, created_by, name, scopes, expires_at, revoked_at
+         FROM api_keys WHERE key_hash = ? LIMIT 1`,
+      [hash]
+    );
+  } catch (err) {
+    console.error('[api-keys/store] lookup error:', err);
     throw new ApiError(
       'unavailable',
       'API key verification is temporarily unavailable; retry shortly',
@@ -51,49 +60,57 @@ export async function findActiveKeyByHash(
   }
   if (!data) return null;
 
-  // Liveness checks in JS rather than SQL so the failure modes are
-  // explicit and the index stays a simple equality lookup.
+  // Checagens de validade em JS (e não no SQL) para os modos de
+  // falha ficarem explícitos e o índice continuar sendo uma busca
+  // simples por igualdade.
   if (data.revoked_at) return null;
   if (data.expires_at && new Date(data.expires_at).getTime() <= Date.now()) {
     return null;
   }
 
-  return data as ApiKeyRow;
+  const scopes =
+    typeof data.scopes === 'string'
+      ? (JSON.parse(data.scopes) as string[])
+      : data.scopes;
+  return {
+    id: data.id,
+    account_id: data.account_id,
+    created_by: data.created_by,
+    name: data.name,
+    scopes,
+    expires_at: data.expires_at
+      ? new Date(data.expires_at).toISOString()
+      : null,
+    revoked_at: data.revoked_at
+      ? new Date(data.revoked_at).toISOString()
+      : null,
+  };
 }
 
 /**
- * Fetch the account name for a resolved key, so `/api/v1/me` and any
- * future endpoint can echo it without a second round trip in the
- * route. Service-role; the key already proved account membership.
+ * Busca o nome da conta de uma chave resolvida, para `/api/v1/me`
+ * (e futuros endpoints) ecoarem sem segunda ida ao banco na rota.
+ * A chave já provou a conta.
  */
 export async function getAccountName(
   accountId: string
 ): Promise<string | null> {
-  const { data, error } = await supabaseAdmin()
-    .from('accounts')
-    .select('name')
-    .eq('id', accountId)
-    .maybeSingle();
-  if (error || !data) return null;
-  return (data.name as string) ?? null;
+  const row = await queryOne<{ name: string }>(
+    'SELECT name FROM accounts WHERE id = ? LIMIT 1',
+    [accountId]
+  );
+  return row?.name ?? null;
 }
 
 /**
- * Best-effort `last_used_at` bump. Fire-and-forget from the auth
- * path — a failed update just means the "last used" column lags;
- * it must never fail the request the caller is actually making.
+ * Atualiza `last_used_at` (best-effort). Fire-and-forget do caminho
+ * de auth — uma falha aqui só atrasa a coluna "último uso"; nunca
+ * pode falhar a requisição que o chamador está fazendo.
  */
 export function touchLastUsed(id: string): void {
-  void supabaseAdmin()
-    .from('api_keys')
-    .update({ last_used_at: new Date().toISOString() })
-    .eq('id', id)
-    .then(({ error }) => {
-      if (error) {
-        console.warn(
-          '[api-keys/store] last_used_at bump failed:',
-          error.message
-        );
-      }
-    });
+  void query('UPDATE api_keys SET last_used_at = NOW(6) WHERE id = ?', [
+    id,
+  ]).catch((err) => {
+    console.warn('[api-keys/store] last_used_at bump failed:', err);
+  });
 }

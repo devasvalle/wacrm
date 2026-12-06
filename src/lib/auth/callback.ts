@@ -1,46 +1,54 @@
 // ============================================================
-// Helpers for /auth/callback — the landing route for every link
-// Supabase emails on the app's behalf (email confirmation, password
-// reset, invite, magic link).
+// Helpers para /auth/callback — o destino dos links de
+// redefinição de senha que o app emite.
 //
-// Pure functions, kept out of the route file so they can be unit
-// tested without Next request plumbing (vitest runs `environment:
-// "node"` with no jsdom — see vitest.config.ts).
+// PASSO 3 (adaptação MySQL): não há mais links do Supabase
+// (confirmação de e-mail, PKCE, OTP). O único link que o app
+// emite hoje é o de reset de senha:
+//   /auth/callback?token=<token>&next=/reset-password
+// A rota valida o token no banco e 303 para /reset-password com
+// o token na query; a página consome o token ao trocar a senha.
+// Sem provedor de e-mail, o link vai para o log do servidor —
+// ver `src/lib/auth/mail.ts`.
+//
+// Funções puras, fora do arquivo da rota para poderem ser testadas
+// sem o encanamento de request do Next (o vitest roda com
+// `environment: "node"` sem jsdom — ver vitest.config.ts).
 // ============================================================
 
-import type { EmailOtpType } from '@supabase/supabase-js';
-
-/** Where a link lands when it carries no usable `next`. */
+/** Para onde um link vai quando não traz um `next` aproveitável. */
 export const DEFAULT_NEXT_PATH = '/dashboard';
 
-/** Where a link that could not be exchanged for a session lands. */
+/** Para onde vai um link que não pôde ser validado. */
 export const LOGIN_PATH = '/login';
 
 /**
- * The `?error=` values /login knows how to explain. Anything else
- * emitted here must get a message in `LoginPage`.
+ * Os valores de `?error=` que /login sabe explicar. Qualquer outro
+ * valor emitido aqui precisa de mensagem na LoginPage.
  */
 export type CallbackFailure =
-  /** Supabase itself reported the link expired (`error_code=otp_expired`). */
+  /** O token expirou (ou já foi usado). */
   | 'link_expired'
-  /** No `code` / `token_hash` at all, a bad `type`, or the exchange failed. */
+  /** Sem token, ou o token não existe no banco. */
   | 'link_invalid';
 
 const MAX_NEXT_LENGTH = 2048;
 
 /**
- * Coerce the `next` query parameter into a same-origin absolute path.
+ * Converte o parâmetro `next` da query num caminho absoluto da
+ * mesma origem.
  *
- * `next` is query-string input. Without this, `?next=//evil.example`
- * (or `/\evil.example`, which browsers treat the same) would turn the
- * callback into an open redirect the moment a session is minted.
- * Rules: must start with a single `/`, the second character may not be
- * `/` or `\`, and no control characters (a CR/LF would split the
- * Location header). Anything else falls back to `fallback`.
+ * `next` é entrada da query string. Sem isso, `?next=//evil.example`
+ * (ou `/\evil.example`, que navegadores tratam igual) faria do
+ * callback um open redirect no momento em que a sessão é criada.
+ * Regras: começa com uma única `/`, o segundo caractere não pode
+ * ser `/` nem `\`, e nada de caracteres de controle (um CR/LF
+ * partiria o cabeçalho Location). Qualquer outra coisa volta para
+ * `fallback`.
  */
 export function safeNextPath(
   raw: string | null | undefined,
-  fallback: string = DEFAULT_NEXT_PATH,
+  fallback: string = DEFAULT_NEXT_PATH
 ): string {
   if (typeof raw !== 'string') return fallback;
   const value = raw.trim();
@@ -56,64 +64,15 @@ export function safeNextPath(
   return value;
 }
 
-/** Values Supabase's `verifyOtp` accepts for an emailed `token_hash`. */
-const EMAIL_OTP_TYPES: ReadonlySet<string> = new Set<EmailOtpType>([
-  'signup',
-  'invite',
-  'magiclink',
-  'recovery',
-  'email_change',
-  'email',
-]);
-
-export function isEmailOtpType(value: string | null): value is EmailOtpType {
-  return typeof value === 'string' && EMAIL_OTP_TYPES.has(value);
-}
-
 /**
- * The two shapes an emailed Supabase link can take by the time it hits
- * this route, or `null` when neither is present:
- *
- *   - `code`: the PKCE flow. `@supabase/ssr`'s browser client starts
- *     every sign-up / reset with a code challenge, so the default
- *     `{{ .ConfirmationURL }}` email templates redirect here with
- *     `?code=...`. Exchanged server-side via `exchangeCodeForSession`
- *     (the code verifier lives in a cookie the server can read).
- *   - `token_hash` + `type`: what a template customised to use
- *     `{{ .TokenHash }}` sends. Exchanged via `verifyOtp`. Doesn't need
- *     the verifier cookie, so it also works when the link is opened in
- *     a different browser than the one that requested it.
+ * O token de reset que o link carrega (`?token=...`), ou null
+ * quando ausente/vazio. O token em texto claro nunca é guardado
+ * no banco — a rota confere o SHA-256 dele (ver
+ * `src/lib/auth/sessions.ts`).
  */
-export type EmailLink =
-  | { kind: 'code'; code: string }
-  | { kind: 'token_hash'; tokenHash: string; type: EmailOtpType };
-
-export function parseEmailLink(params: URLSearchParams): EmailLink | null {
-  const code = params.get('code')?.trim();
-  if (code) return { kind: 'code', code };
-
-  const tokenHash = params.get('token_hash')?.trim();
-  const type = params.get('type');
-  if (tokenHash && isEmailOtpType(type)) {
-    return { kind: 'token_hash', tokenHash, type };
-  }
-
-  return null;
-}
-
-/**
- * Supabase reports a link it could not verify (expired, already used)
- * by redirecting to us with `error`, `error_code` and
- * `error_description` instead of a credential. Map that to the one
- * failure /login can explain precisely; everything else is generic.
- */
-export function parseSupabaseError(
-  params: URLSearchParams,
-): CallbackFailure | null {
-  const errorCode = params.get('error_code');
-  const error = params.get('error');
-  if (!errorCode && !error) return null;
-  return errorCode === 'otp_expired' ? 'link_expired' : 'link_invalid';
+export function parseResetToken(params: URLSearchParams): string | null {
+  const token = params.get('token')?.trim();
+  return token ? token : null;
 }
 
 export function loginFailurePath(reason: CallbackFailure): string {
@@ -121,24 +80,25 @@ export function loginFailurePath(reason: CallbackFailure): string {
 }
 
 /**
- * A redirect whose `Location` is a *relative* path.
+ * Um redirect cujo `Location` é um caminho *relativo*.
  *
- * `NextResponse.redirect()` insists on an absolute URL, and building
- * one from the request breaks behind a reverse proxy: a Cloudflare
- * Tunnel forwards `Host: localhost:3000` with `x-forwarded-proto:
- * https`, so `request.nextUrl.origin` comes out as
- * `https://localhost:3000` and resolves nowhere. Browsers resolve a
- * relative `Location` against the URL they actually loaded, which is
- * right on localhost and behind any proxy. 303 makes the follow-up a
- * GET regardless of the method that arrived.
+ * `NextResponse.redirect()` exige URL absoluta, e montar uma a
+ * partir da requisição quebra atrás de reverse proxy: um túnel
+ * Cloudflare encaminha `Host: localhost:3000` com
+ * `x-forwarded-proto: https`, então `request.nextUrl.origin` sai
+ * como `https://localhost:3000` e não resolve para lugar nenhum.
+ * Navegadores resolvem um `Location` relativo contra a URL que
+ * realmente carregaram, o que funciona no localhost e atrás de
+ * qualquer proxy. 303 faz o follow-up ser GET, qualquer que seja
+ * o método que chegou.
  */
 export function relativeRedirect(location: string): Response {
   return new Response(null, {
     status: 303,
     headers: {
       Location: location,
-      // A callback that just minted (or failed to mint) a session must
-      // never be served from a cache.
+      // Um callback que acabou de validar (ou não) um token nunca
+      // deve ser servido do cache.
       'Cache-Control': 'no-store',
     },
   });

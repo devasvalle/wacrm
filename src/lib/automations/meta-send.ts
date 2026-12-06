@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import { sendTextMessage, sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
 import {

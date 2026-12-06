@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder';
 import type { AiConfig } from './types'
 import { chunkText } from './chunk'
 import { embedTexts, toVectorLiteral } from './embeddings'
@@ -27,7 +27,7 @@ interface MatchRow {
  * whatever client the caller passes (service-role for ingest routes).
  */
 export async function ingestDocument(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   config: Pick<AiConfig, 'embeddingsApiKey'>,
   documentId: string,
@@ -66,7 +66,7 @@ export async function ingestDocument(
     if (insErr) throw insErr
   }
 
-  const previousIds = (previousChunks ?? []).map((row: { id: string }) => row.id)
+  const previousIds = (previousChunks ?? []).map((row) => row.id as string)
   for (let i = 0; i < previousIds.length; i += CHUNK_DELETE_BATCH) {
     const { error: delErr } = await db
       .from('ai_knowledge_chunks')
@@ -88,7 +88,7 @@ export async function ingestDocument(
  * zero results and never throws into the draft / auto-reply path.
  */
 export async function retrieveKnowledge(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   config: Pick<AiConfig, 'embeddingsApiKey'>,
   queryText: string,

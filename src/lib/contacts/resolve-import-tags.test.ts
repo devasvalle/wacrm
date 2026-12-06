@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { DbClient } from '@/lib/db/query-builder';
 
 import { resolveImportTagIds } from './resolve-import-tags';
 
@@ -109,7 +109,7 @@ function fakeTagsDb(options: {
       if (table === 'contact_tags') return contactTagsTable();
       throw new Error(`unexpected table ${table}`);
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
 
   return { db, calls };
 }

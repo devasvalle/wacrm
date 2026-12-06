@@ -1,193 +1,183 @@
 // ============================================================
-// Server-side account context — for API routes and server
-// components. Reads the caller's profile + account in one round
-// trip and verifies role on demand.
+// Server-side account context — para rotas de API e server
+// components. Lê o perfil + a conta do usuário em SQL direto no
+// MySQL e verifica o papel quando pedido.
 //
-// IMPORTANT: this module is server-only. It imports the Supabase
-// SSR client (`@/lib/supabase/server`), which reads `next/headers`
-// cookies. Importing it from a client component will fail at
-// build time with the standard Next.js "You're importing a
-// component that needs `next/headers`" error — that's the
-// boundary check; we don't need the `server-only` package.
+// PASSO 3 (adaptação MySQL): o cliente Supabase SSR saiu. A
+// sessão vem do cookie assinado (`getCurrentUser()`), e o
+// isolamento por conta passa a ser filtro `account_id` no código
+// (o MySQL não tem RLS) — a disciplina continua a mesma: toda
+// query abaixo é filtrada pelo `accountId` resolvido aqui.
 //
-// Calling convention
-// ------------------
-// API routes don't need to redo `supabase.auth.getUser()` — they
-// receive a fully-loaded context from `requireRole`:
+// IMPORTANTE: este módulo é server-only. Ele lê cookies via
+// `next/headers` (em `getCurrentUser()`). Importá-lo de um client
+// component falha no build — esse é o limite esperado.
+//
+// Convenção de chamada
+// --------------------
+// Rotas de API não precisam refazer a leitura da sessão — recebem
+// um contexto completo de `requireRole`:
 //
 //   try {
 //     const ctx = await requireRole("admin");
-//     // ctx.supabase — the SSR client (RLS scoped to this user)
-//     // ctx.userId  — auth.uid()
+//     // ctx.userId  — id do usuário da sessão
 //     // ctx.accountId / ctx.role / ctx.account
 //   } catch (err) {
-//     return errorResponse(err); // see toErrorResponse() below
+//     return toErrorResponse(err); // ver toErrorResponse() abaixo
 //   }
 // ============================================================
 
-import { NextResponse } from "next/server";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { NextResponse } from 'next/server';
 
-import { createClient } from "@/lib/supabase/server";
-import { hasMinRole, isAccountRole, type AccountRole } from "./roles";
-import { getT } from "@/lib/i18n/translate";
+import { queryOne } from '@/lib/db';
+import { getCurrentUser, type SessionUser } from '@/lib/session/server';
+import { hasMinRole, isAccountRole, type AccountRole } from './roles';
+import { getT } from '@/lib/i18n/translate';
 
-const t = getT("LibErrors.auth");
+const t = getT('LibErrors.auth');
 
 // ------------------------------------------------------------
-// Errors
+// Erros
 //
-// Custom classes so API routes can map a single `catch` to the
-// right HTTP status without sprinkling 401/403 strings everywhere.
+// Classes próprias para as rotas de API mapearem um único `catch`
+// ao status HTTP certo sem espalhar strings 401/403.
 // ------------------------------------------------------------
 
 export class UnauthorizedError extends Error {
   readonly status = 401 as const;
-  constructor(message = t("unauthorized")) {
+  constructor(message = t('unauthorized')) {
     super(message);
-    this.name = "UnauthorizedError";
+    this.name = 'UnauthorizedError';
   }
 }
 
 export class ForbiddenError extends Error {
   readonly status = 403 as const;
-  constructor(message = t("forbidden")) {
+  constructor(message = t('forbidden')) {
     super(message);
-    this.name = "ForbiddenError";
+    this.name = 'ForbiddenError';
   }
 }
 
 /**
- * Convert one of the typed errors above (or anything else) into a
- * `NextResponse`. Routes can do:
+ * Converte um dos erros tipados acima (ou qualquer outro) em
+ * `NextResponse`. Rotas fazem:
  *
  *   } catch (err) {
  *     return toErrorResponse(err);
  *   }
  *
- * Unknown errors collapse to 500 with the generic message — we
- * never leak `err.message` for non-classified errors to keep
- * server internals out of the wire.
+ * Erros desconhecidos viram 500 com mensagem genérica — nunca
+ * vazamos `err.message` de erros não classificados, para os
+ * detalhes internos do servidor não irem para a rede.
  */
 export function toErrorResponse(err: unknown): NextResponse {
   if (err instanceof UnauthorizedError || err instanceof ForbiddenError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }
-  console.error("[toErrorResponse] uncategorized error:", err);
-  return NextResponse.json({ error: t("internal") }, { status: 500 });
+  console.error('[toErrorResponse] uncategorized error:', err);
+  return NextResponse.json({ error: t('internal') }, { status: 500 });
 }
 
 // ------------------------------------------------------------
-// Account context
+// Contexto da conta
 // ------------------------------------------------------------
 
 export interface AccountContext {
-  /** Supabase SSR client, RLS scoped to the calling user. */
-  supabase: SupabaseClient;
-  /** `auth.uid()` for the caller. Always defined when this resolves. */
+  /** Usuário da sessão (id + e-mail). */
+  user: SessionUser;
+  /** Id do usuário da sessão. Sempre definido quando resolve. */
   userId: string;
-  /** Caller's account_id from their profile row. */
+  /** `account_id` do perfil do usuário. */
   accountId: string;
-  /** Caller's role within their account. */
+  /** Papel do usuário dentro da conta. */
   role: AccountRole;
-  /** Lightweight account meta — id + name. */
+  /** Metadados leves da conta — id + nome. */
   account: { id: string; name: string };
 }
 
 /**
- * Resolve the caller's user + account + role in one round trip.
+ * Resolve usuário + conta + papel do chamador.
  *
- * Throws `UnauthorizedError` if there's no Supabase session.
- * Throws `ForbiddenError` if the profile is missing account
- * fields (shouldn't happen post-017 migration; defensive guard
- * against profile rows that pre-date the backfill or were
- * inserted by hand).
+ * Lança `UnauthorizedError` quando não há sessão.
+ * Lança `ForbiddenError` quando o perfil não tem os campos da
+ * conta (não deveria acontecer pós-cadastro; defesa contra
+ * perfis inseridos à mão ou com bootstrap incompleto).
  *
- * Use `requireRole(min)` instead when the route also needs a
- * minimum-role check — it's a thin wrapper over this.
+ * Use `requireRole(min)` quando a rota também precisar de um
+ * papel mínimo — é um wrapper fino sobre esta função.
  */
 export async function getCurrentAccount(): Promise<AccountContext> {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: userErr,
-  } = await supabase.auth.getUser();
-  if (userErr || !user) {
+  const user = await getCurrentUser();
+  if (!user) {
     throw new UnauthorizedError();
   }
 
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("account_id, account_role")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("[getCurrentAccount] profile fetch error:", error);
-    throw new ForbiddenError(t("loadContext"));
+  let profile: {
+    account_id: string | null;
+    account_role: string | null;
+  } | null;
+  try {
+    profile = await queryOne(
+      'SELECT account_id, account_role FROM profiles WHERE user_id = ? LIMIT 1',
+      [user.id]
+    );
+  } catch (err) {
+    console.error('[getCurrentAccount] profile fetch error:', err);
+    throw new ForbiddenError(t('loadContext'));
   }
-  if (!data || !data.account_id || !data.account_role) {
-    // Pre-migration profile, or a manual insert that skipped the
-    // signup trigger. The user is authenticated but the app has
-    // no way to scope their queries — treat as forbidden.
-    throw new ForbiddenError(t("notLinked"));
+  if (!profile || !profile.account_id || !profile.account_role) {
+    // Perfil pré-migração, ou inserção manual que pulou o cadastro.
+    // O usuário está autenticado, mas o app não tem como filtrar
+    // as queries dele — trata como proibido.
+    throw new ForbiddenError(t('notLinked'));
   }
-  if (!isAccountRole(data.account_role)) {
-    // The DB enum should make this impossible, but a future
-    // migration that broadens the enum without updating TS would
-    // hit this — surface it rather than silently widening.
-    throw new ForbiddenError(`Unknown account role: ${data.account_role}`);
+  if (!isAccountRole(profile.account_role)) {
+    // O ENUM do banco deveria tornar isso impossível, mas uma
+    // migração futura que amplie o ENUM sem atualizar o TS cairia
+    // aqui — melhor expor do que ampliar silenciosamente.
+    throw new ForbiddenError(`Unknown account role: ${profile.account_role}`);
   }
 
-  // Load the account with a plain point lookup by id rather than an
-  // embedded FK join (`account:accounts!inner(...)`). The embed forces
-  // PostgREST to resolve the profiles.account_id → accounts.id
-  // relationship from its schema cache; when that cache is stale — a
-  // common Supabase state right after a migration adds the FK, or when
-  // migrations are applied out of band — the embed fails hard with
-  // PGRST200 ("could not find a relationship … in the schema cache")
-  // and takes down the entire account context (issue #294). A lookup by
-  // id needs no relationship inference and is gated by the same accounts
-  // RLS, so it stays robust against cache staleness and older schemas.
-  const { data: account, error: accountErr } = await supabase
-    .from("accounts")
-    .select("id, name")
-    .eq("id", data.account_id)
-    .maybeSingle();
-
-  if (accountErr) {
-    console.error("[getCurrentAccount] account fetch error:", accountErr);
-    throw new ForbiddenError(t("loadContext"));
+  // Conta com lookup direto por id (sem join embutido) — mesmo
+  // motivo do comentário original (issue #294): não depender de
+  // inferência de relacionamento, só de uma chave primária.
+  let account: { id: string; name: string } | null;
+  try {
+    account = await queryOne(
+      'SELECT id, name FROM accounts WHERE id = ? LIMIT 1',
+      [profile.account_id]
+    );
+  } catch (err) {
+    console.error('[getCurrentAccount] account fetch error:', err);
+    throw new ForbiddenError(t('loadContext'));
   }
   if (!account) {
-    // account_id points at no readable account row — orphaned profile
-    // or an RLS gap. Same "can't scope this user" outcome as above.
-    throw new ForbiddenError(t("notLinked"));
+    // account_id aponta para nenhuma conta — perfil órfão.
+    // Mesmo resultado "não dá para filtrar este usuário".
+    throw new ForbiddenError(t('notLinked'));
   }
 
   return {
-    supabase,
+    user,
     userId: user.id,
-    accountId: data.account_id,
-    role: data.account_role,
+    accountId: profile.account_id,
+    role: profile.account_role,
     account: { id: account.id, name: account.name },
   };
 }
 
 /**
- * Resolve the caller's account context and enforce a minimum role.
+ * Resolve o contexto da conta do chamador e exige um papel mínimo.
  *
- * Throws `UnauthorizedError` / `ForbiddenError` as documented on
- * `getCurrentAccount`, plus `ForbiddenError("Insufficient role")`
- * when the caller is below `min`.
+ * Lança `UnauthorizedError` / `ForbiddenError` como documentado em
+ * `getCurrentAccount`, mais `ForbiddenError("Insufficient role")`
+ * quando o chamador está abaixo de `min`.
  */
 export async function requireRole(min: AccountRole): Promise<AccountContext> {
   const ctx = await getCurrentAccount();
   if (!hasMinRole(ctx.role, min)) {
-    throw new ForbiddenError(
-      t("requiresRole", { min: t(`roleNames.${min}`) }),
-    );
+    throw new ForbiddenError(t('requiresRole', { min: t(`roleNames.${min}`) }));
   }
   return ctx;
 }

@@ -148,13 +148,13 @@ describe('setup', () => {
 describe('loadOverview', () => {
   it('calls the RPC with the range and time zone', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: { days: 30 }, error: null })
-    const result = await loadOverview({ rpc } as never, 30, 'Europe/Vilnius')
-    expect(rpc).toHaveBeenCalledWith('dashboard_overview', { p_days: 30, p_tz: 'Europe/Vilnius' })
+    const result = await loadOverview({ rpc } as never, 30, 'Europe/Vilnius', 'acct-1')
+    expect(rpc).toHaveBeenCalledWith('dashboard_overview', { p_days: 30, p_tz: 'Europe/Vilnius', _account_id: 'acct-1' })
     expect(result).toEqual({ days: 30 })
   })
 
   it('throws the RPC error', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'boom' } })
-    await expect(loadOverview({ rpc } as never, 7, 'UTC')).rejects.toEqual({ message: 'boom' })
+    await expect(loadOverview({ rpc } as never, 7, 'UTC', 'acct-1')).rejects.toEqual({ message: 'boom' })
   })
 })

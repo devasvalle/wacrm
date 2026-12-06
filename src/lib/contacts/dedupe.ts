@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { db, type DbClient } from '@/lib/db/query-builder';
 import {
   normalizePhone,
   parseInternationalPhone,
@@ -35,7 +35,7 @@ export interface ExistingContact {
  * or null.
  */
 export async function findExistingContact(
-  db: SupabaseClient,
+  db: DbClient,
   accountId: string,
   phone: string,
 ): Promise<ExistingContact | null> {
@@ -75,13 +75,15 @@ export function isExactMatch(existing: ExistingContact, phone: string): boolean 
 }
 
 /**
- * True for a Postgres unique-constraint violation (SQLSTATE 23505).
- * Used as the backstop when the DB unique index rejects a racing or
- * format-equal insert that slipped past the in-app check.
+ * True for a unique-constraint violation: Postgres SQLSTATE 23505, ou
+ * o MySQL `ER_DUP_ENTRY` (errno 1062). Usado como backstop quando o
+ * índice único rejeita um insert duplicado que passou pela checagem
+ * da aplicação.
  */
 export function isUniqueViolation(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  return (error as { code?: string }).code === "23505";
+  const code = (error as { code?: string }).code;
+  return code === "23505" || code === "ER_DUP_ENTRY" || code === "1062";
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { DbClient } from '@/lib/db/query-builder';
 
 import {
   countAudience,
@@ -102,7 +102,7 @@ function cappedPostgrest(tables: Record<string, Row[]>) {
       };
       return builder;
     },
-  } as unknown as SupabaseClient;
+  } as unknown as DbClient;
 
   return { db, requests };
 }
@@ -115,6 +115,7 @@ function contacts(n: number): Row[] {
   return Array.from({ length: n }, (_, i) => ({
     id: uuid('c', i),
     phone: `+1555${String(i).padStart(7, '0')}`,
+    account_id: 'acct-1',
   }));
 }
 
@@ -131,7 +132,7 @@ const noCsv = async (): Promise<Contact[]> => [];
 describe('resolveAudienceContacts', () => {
   it('returns every contact for "all" beyond the 1000-row cap', async () => {
     const { db } = cappedPostgrest({ contacts: contacts(2812) });
-    const result = await resolveAudienceContacts(db, { type: 'all' }, noCsv);
+    const result = await resolveAudienceContacts(db, { type: 'all' }, noCsv, 'acct-1');
     expect(result).toHaveLength(2812);
     expect(new Set(result.map((c) => c.id)).size).toBe(2812);
   });
@@ -147,7 +148,7 @@ describe('resolveAudienceContacts', () => {
     const result = await resolveAudienceContacts(
       db,
       { type: 'tags', tagIds: ['tag-big'] },
-      noCsv,
+      noCsv, 'acct-1',
     );
 
     expect(result).toHaveLength(2812);
@@ -167,7 +168,7 @@ describe('resolveAudienceContacts', () => {
     const result = await resolveAudienceContacts(
       db,
       { type: 'tags', tagIds: ['tag-780'] },
-      noCsv,
+      noCsv, 'acct-1',
     );
 
     expect(result).toHaveLength(780);
@@ -186,7 +187,7 @@ describe('resolveAudienceContacts', () => {
     const result = await resolveAudienceContacts(
       db,
       { type: 'tags', tagIds: ['tag-a', 'tag-b'] },
-      noCsv,
+      noCsv, 'acct-1',
     );
 
     expect(result).toHaveLength(1500);
@@ -203,7 +204,7 @@ describe('resolveAudienceContacts', () => {
     const result = await resolveAudienceContacts(
       db,
       { type: 'all', excludeTagIds: ['tag-optout'] },
-      noCsv,
+      noCsv, 'acct-1',
     );
 
     const optedOutIds = new Set(optedOut.map((c) => c.id));
@@ -224,7 +225,7 @@ describe('resolveAudienceContacts', () => {
     const result = await resolveAudienceContacts(
       db,
       { type: 'tags', tagIds: ['tag-customers'], excludeTagIds: ['tag-optout'] },
-      noCsv,
+      noCsv, 'acct-1',
     );
 
     expect(result).toHaveLength(1300);
@@ -250,7 +251,7 @@ describe('resolveAudienceContacts', () => {
         type: 'custom_field',
         customField: { fieldId: 'field-city', operator: 'is', value: 'Kaunas' },
       },
-      noCsv,
+      noCsv, 'acct-1',
     );
 
     expect(result).toHaveLength(1200);
@@ -271,6 +272,7 @@ describe('resolveAudienceContacts', () => {
         excludeTagIds: ['tag-optout'],
       },
       async () => all as unknown as Contact[],
+      'acct-1',
     );
 
     expect(result.map((c) => c.id)).toEqual([all[1].id, all[2].id]);
@@ -279,7 +281,7 @@ describe('resolveAudienceContacts', () => {
   it('returns nothing for an empty tag selection', async () => {
     const { db, requests } = cappedPostgrest({ contacts: contacts(5) });
     expect(
-      await resolveAudienceContacts(db, { type: 'tags', tagIds: [] }, noCsv),
+      await resolveAudienceContacts(db, { type: 'tags', tagIds: [] }, noCsv, 'acct-1'),
     ).toEqual([]);
     expect(requests).toHaveLength(0);
   });
@@ -293,10 +295,10 @@ describe('resolveAudienceContacts', () => {
           Promise.resolve(resolve({ data: null, error: { message: 'denied' } }));
         return b;
       },
-    } as unknown as SupabaseClient;
+    } as unknown as DbClient;
 
     await expect(
-      resolveAudienceContacts(db, { type: 'tags', tagIds: ['t'] }, noCsv),
+      resolveAudienceContacts(db, { type: 'tags', tagIds: ['t'] }, noCsv, 'acct-1'),
     ).rejects.toThrow('Failed to fetch contact tags: denied');
   });
 });
@@ -304,7 +306,7 @@ describe('resolveAudienceContacts', () => {
 describe('countAudience', () => {
   it('counts "all" with a head request', async () => {
     const { db, requests } = cappedPostgrest({ contacts: contacts(2812) });
-    expect(await countAudience(db, { type: 'all' })).toBe(2812);
+    expect(await countAudience(db, { type: 'all' }, 'acct-1')).toBe(2812);
     expect(requests).toEqual([{ table: 'contacts', inValues: 0, head: true }]);
   });
 
@@ -315,7 +317,7 @@ describe('countAudience', () => {
       contact_tags: tagRows(all.slice(0, 1700), 'tag-optout', 'x'),
     });
     expect(
-      await countAudience(db, { type: 'all', excludeTagIds: ['tag-optout'] }),
+      await countAudience(db, { type: 'all', excludeTagIds: ['tag-optout'] }, 'acct-1'),
     ).toBe(900);
   });
 
@@ -328,7 +330,7 @@ describe('countAudience', () => {
         ...tagRows(all.slice(0, 1100), 'tag-optout', 'x'),
       ],
     });
-    expect(await countAudience(db, { type: 'tags', tagIds: ['tag-big'] })).toBe(
+    expect(await countAudience(db, { type: 'tags', tagIds: ['tag-big'] }, 'acct-1')).toBe(
       2812,
     );
     expect(
@@ -336,13 +338,14 @@ describe('countAudience', () => {
         type: 'tags',
         tagIds: ['tag-big'],
         excludeTagIds: ['tag-optout'],
-      }),
+      }, 'acct-1'),
     ).toBe(1712);
   });
 
   it('counts a custom-field audience', async () => {
     const all = contacts(1500);
     const { db } = cappedPostgrest({
+      contacts: all,
       contact_custom_values: all.map((c, i) => ({
         id: uuid('v', i),
         contact_id: c.id,
@@ -354,7 +357,7 @@ describe('countAudience', () => {
       await countAudience(db, {
         type: 'custom_field',
         customField: { fieldId: 'f', operator: 'contains', value: 'gold' },
-      }),
+      }, 'acct-1'),
     ).toBe(1500);
   });
 
@@ -364,19 +367,19 @@ describe('countAudience', () => {
       type: 'csv',
       csvContacts: [{ phone: '+1' }, { phone: '+2' }],
     };
-    expect(await countAudience(db, audience)).toBe(2);
+    expect(await countAudience(db, audience, 'acct-1')).toBe(2);
     expect(requests).toHaveLength(0);
   });
 
   it('returns null for a partially configured audience', async () => {
     const { db } = cappedPostgrest({});
-    expect(await countAudience(db, { type: 'tags', tagIds: [] })).toBeNull();
+    expect(await countAudience(db, { type: 'tags', tagIds: [] }, 'acct-1')).toBeNull();
     expect(
       await countAudience(db, {
         type: 'custom_field',
         customField: { fieldId: 'f', operator: 'is', value: '' },
-      }),
+      }, 'acct-1'),
     ).toBeNull();
-    expect(await countAudience(db, { type: 'csv' })).toBeNull();
+    expect(await countAudience(db, { type: 'csv' }, 'acct-1')).toBeNull();
   });
 });

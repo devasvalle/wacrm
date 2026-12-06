@@ -4,7 +4,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight, Loader2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { useTheme } from '@/hooks/use-theme';
 import { CURRENCIES } from '@/lib/currency';
@@ -55,35 +54,20 @@ export function SettingsOverview({
   useEffect(() => {
     if (!user || !accountId) return;
     let cancelled = false;
-    const supabase = createClient();
-    const acctId = accountId;
-
     // Cheap counts — resolve fast, render immediately.
     (async () => {
       setCountsLoading(true);
-      const [membersRes, invitesRes, templatesTotal, templatesPending, tagsRes, fieldsRes] =
-        await Promise.allSettled([
-          fetch('/api/account/members', { cache: 'no-store' }).then((r) => r.json()),
-          canManageMembers
-            ? fetch('/api/account/invitations', { cache: 'no-store' }).then((r) =>
-                r.json(),
-              )
-            : Promise.resolve(null),
-          supabase
-            .from('message_templates')
-            .select('id', { count: 'exact', head: true })
-            .eq('account_id', acctId),
-          supabase
-            .from('message_templates')
-            .select('id', { count: 'exact', head: true })
-            .eq('account_id', acctId)
-            .eq('status', 'PENDING'),
-          supabase
-            .from('tags')
-            .select('id', { count: 'exact', head: true })
-            .eq('account_id', acctId),
-          supabase.from('custom_fields').select('id', { count: 'exact', head: true }),
-        ]);
+      const [membersRes, invitesRes, catalogRes] = await Promise.allSettled([
+        fetch('/api/account/members', { cache: 'no-store' }).then((r) => r.json()),
+        canManageMembers
+          ? fetch('/api/account/invitations', { cache: 'no-store' }).then((r) =>
+              r.json(),
+            )
+          : Promise.resolve(null),
+        fetch('/api/internal/catalog?include=templatesAll,tags,customFields').then((r) =>
+          r.json(),
+        ),
+      ]);
 
       if (cancelled) return;
 
@@ -98,20 +82,26 @@ export function SettingsOverview({
           ? invitesRes.value.invitations.length
           : null;
 
+      const templates =
+        catalogRes.status === 'fulfilled' && Array.isArray(catalogRes.value?.templatesAll)
+          ? catalogRes.value.templatesAll
+          : null;
+
       setCounts({
         members,
         pendingInvites,
-        templates:
-          templatesTotal.status === 'fulfilled'
-            ? templatesTotal.value.count ?? null
+        templates: templates ? templates.length : null,
+        templatesPending: templates
+          ? templates.filter((tpl: { status?: string }) => tpl.status === 'PENDING').length
+          : null,
+        tags:
+          catalogRes.status === 'fulfilled' && Array.isArray(catalogRes.value?.tags)
+            ? catalogRes.value.tags.length
             : null,
-        templatesPending:
-          templatesPending.status === 'fulfilled'
-            ? templatesPending.value.count ?? null
-            : null,
-        tags: tagsRes.status === 'fulfilled' ? tagsRes.value.count ?? null : null,
         customFields:
-          fieldsRes.status === 'fulfilled' ? fieldsRes.value.count ?? null : null,
+          catalogRes.status === 'fulfilled' && Array.isArray(catalogRes.value?.customFields)
+            ? catalogRes.value.customFields.length
+            : null,
       });
       setCountsLoading(false);
     })();
@@ -119,18 +109,14 @@ export function SettingsOverview({
     // WhatsApp connection status — slower, independent.
     (async () => {
       setWhatsappLoading(true);
-      const [row, health] = await Promise.allSettled([
-        supabase
-          .from('whatsapp_config')
-          .select('phone_number_id')
-          .eq('account_id', acctId)
-          .maybeSingle(),
-        fetch('/api/whatsapp/config', { cache: 'no-store' }).then((r) => r.json()),
-      ]);
+      const health = await fetch('/api/whatsapp/config', { cache: 'no-store' })
+        .then((r) => r.json())
+        .catch(() => null);
       if (cancelled) return;
       setWhatsapp({
-        configured: row.status === 'fulfilled' && !!row.value.data?.phone_number_id,
-        connected: health.status === 'fulfilled' && !!health.value?.connected,
+        // `no_config` = nenhuma linha de whatsapp_config para a conta.
+        configured: !!health && health.reason !== 'no_config',
+        connected: !!health?.connected,
       });
       setWhatsappLoading(false);
     })();
