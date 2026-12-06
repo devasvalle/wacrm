@@ -8,6 +8,7 @@
 // ============================================================
 
 import { requireApiKey } from '@/lib/auth/api-context';
+import { db } from '@/lib/db/query-builder';
 import { ok, okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import { normalizeEvents } from '@/lib/webhooks/events';
@@ -22,7 +23,7 @@ export async function GET(request: Request) {
   try {
     const ctx = await requireApiKey(request, 'webhooks:manage');
 
-    const { data, error } = await ctx.supabase
+    const { data, error } = await db
       .from('webhook_endpoints')
       .select(WEBHOOK_PUBLIC_COLUMNS)
       .eq('account_id', ctx.accountId)
@@ -75,7 +76,7 @@ export async function POST(request: Request) {
 
     const secret = generateWebhookSecret();
 
-    const { data: created, error } = await ctx.supabase
+    const { data: created, error } = await db
       .from('webhook_endpoints')
       .insert({
         account_id: ctx.accountId,

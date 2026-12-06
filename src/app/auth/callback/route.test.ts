@@ -1,16 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The server client wraps `next/headers`, which has no request scope
-// under vitest — stub the whole module and script the two exchange
-// methods the route can call.
+// A rota valida o token de reset no banco (sessions.ts) e 303 para
+// o `next` validado com o token na query — sem trocar código PKCE
+// nem OTP com o Supabase. O token só é consumido no POST de
+// /api/auth/reset-password.
 const mocks = vi.hoisted(() => ({
-  exchangeCodeForSession: vi.fn(),
-  verifyOtp: vi.fn(),
-  createClient: vi.fn(),
+  checkPasswordResetToken: vi.fn(),
 }));
 
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: mocks.createClient,
+vi.mock('@/lib/auth/sessions', () => ({
+  checkPasswordResetToken: mocks.checkPasswordResetToken,
 }));
 
 import { GET } from './route';
@@ -20,87 +19,69 @@ function request(query: string): Request {
 }
 
 beforeEach(() => {
-  mocks.exchangeCodeForSession.mockResolvedValue({ error: null });
-  mocks.verifyOtp.mockResolvedValue({ error: null });
-  mocks.createClient.mockResolvedValue({
-    auth: {
-      exchangeCodeForSession: mocks.exchangeCodeForSession,
-      verifyOtp: mocks.verifyOtp,
-    },
+  mocks.checkPasswordResetToken.mockResolvedValue({
+    ok: true,
+    userId: 'user-1',
   });
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 describe('GET /auth/callback', () => {
-  it('exchanges a PKCE code and redirects to the validated next path', async () => {
-    const res = await GET(request('code=pkce-123&next=%2Freset-password'));
+  it('valida o token e redireciona para o next validado, com o token na query', async () => {
+    const res = await GET(request('token=tok-123&next=%2Freset-password'));
 
-    expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith('pkce-123');
-    expect(mocks.verifyOtp).not.toHaveBeenCalled();
+    expect(mocks.checkPasswordResetToken).toHaveBeenCalledWith('tok-123');
     expect(res.status).toBe(303);
-    expect(res.headers.get('location')).toBe('/reset-password');
+    expect(res.headers.get('location')).toBe('/reset-password?token=tok-123');
   });
 
-  it('verifies a token_hash link through verifyOtp', async () => {
-    const res = await GET(
-      request('token_hash=th-1&type=recovery&next=%2Freset-password'),
-    );
-
-    expect(mocks.verifyOtp).toHaveBeenCalledWith({
-      type: 'recovery',
-      token_hash: 'th-1',
-    });
-    expect(mocks.exchangeCodeForSession).not.toHaveBeenCalled();
-    expect(res.headers.get('location')).toBe('/reset-password');
+  it('usa /dashboard como next padrão', async () => {
+    const res = await GET(request('token=tok-123'));
+    expect(res.headers.get('location')).toBe('/dashboard?token=tok-123');
   });
 
-  it('defaults next to /dashboard when absent', async () => {
-    const res = await GET(request('code=abc'));
-    expect(res.headers.get('location')).toBe('/dashboard');
-  });
-
-  // `next` is attacker-controllable query input: the callback has just
-  // minted a session and must not hand the browser to another origin.
-  it('refuses an off-origin next and falls back to /dashboard', async () => {
+  // `next` é entrada controlada pelo atacante: o callback acabou de
+  // validar um token e não pode entregar o navegador a outra origem.
+  it('recusa um next fora da origem e volta para /dashboard', async () => {
     for (const next of ['//evil.example', 'https://evil.example', '/\\x']) {
-      const res = await GET(request(`code=abc&next=${encodeURIComponent(next)}`));
-      expect(res.headers.get('location')).toBe('/dashboard');
+      const res = await GET(
+        request(`token=tok-123&next=${encodeURIComponent(next)}`)
+      );
+      expect(res.headers.get('location')).toBe('/dashboard?token=tok-123');
     }
   });
 
-  it('sends a failed exchange to /login with a reason, not a 404 or a raw error', async () => {
-    mocks.exchangeCodeForSession.mockResolvedValue({
-      error: { message: 'PKCE code verifier not found' },
+  it('manda token vencido ou já usado para /login com link_expired', async () => {
+    for (const reason of ['expired', 'used']) {
+      mocks.checkPasswordResetToken.mockResolvedValue({
+        ok: false,
+        reason,
+      });
+      const res = await GET(request('token=tok-velho&next=%2Freset-password'));
+      expect(res.status).toBe(303);
+      expect(res.headers.get('location')).toBe('/login?error=link_expired');
+    }
+  });
+
+  it('manda token desconhecido para /login com link_invalid', async () => {
+    mocks.checkPasswordResetToken.mockResolvedValue({
+      ok: false,
+      reason: 'invalid',
     });
-
-    const res = await GET(request('code=stale&next=%2Freset-password'));
-
+    const res = await GET(request('token=tok-falso&next=%2Freset-password'));
     expect(res.status).toBe(303);
     expect(res.headers.get('location')).toBe('/login?error=link_invalid');
-    expect(console.warn).toHaveBeenCalled();
   });
 
-  it('reports a link Supabase already rejected as expired, without touching the client', async () => {
-    const res = await GET(
-      request(
-        'error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired',
-      ),
-    );
-
-    expect(mocks.createClient).not.toHaveBeenCalled();
-    expect(res.headers.get('location')).toBe('/login?error=link_expired');
-  });
-
-  it('treats a bare visit with no credential as an invalid link', async () => {
+  it('trata visita sem token como link inválido, sem tocar no banco', async () => {
     const res = await GET(request('next=%2Fdashboard'));
 
-    expect(mocks.createClient).not.toHaveBeenCalled();
+    expect(mocks.checkPasswordResetToken).not.toHaveBeenCalled();
     expect(res.headers.get('location')).toBe('/login?error=link_invalid');
   });
 
-  it('emits a relative Location so the redirect works behind a reverse proxy', async () => {
-    const res = await GET(request('code=abc&next=%2Fjoin%2Ftoken-1'));
-    expect(res.headers.get('location')).toBe('/join/token-1');
+  it('emite Location relativo para o redirect funcionar atrás de reverse proxy', async () => {
+    const res = await GET(request('token=tok-123&next=%2Fjoin%2Ftoken-1'));
+    expect(res.headers.get('location')).toBe('/join/token-1?token=tok-123');
     expect(res.headers.get('cache-control')).toBe('no-store');
   });
 });

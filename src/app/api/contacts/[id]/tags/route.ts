@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { db } from '@/lib/db/query-builder';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { addContactTagAndDispatch } from '@/lib/contacts/tag-events';
@@ -36,7 +37,7 @@ export async function POST(
     }
 
     const result = await addContactTagAndDispatch({
-      db: ctx.supabase,
+      db: db,
       accountId: ctx.accountId,
       contactId,
       tagId,
@@ -63,7 +64,7 @@ export async function DELETE(
       return NextResponse.json({ error: t('contacts.tagIdRequired') }, { status: 400 });
     }
 
-    await removeContactTag(ctx.supabase, {
+    await removeContactTag(db, {
       accountId: ctx.accountId,
       contactId,
       tagId,

@@ -1,5 +1,5 @@
 import { NextResponse, after } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
@@ -39,17 +39,10 @@ import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 // plan's ceiling). Tune as needed.
 export const maxDuration = 60
 
-// Lazy-initialized to avoid build-time crash when env vars are missing
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let _adminClient: any = null
-function supabaseAdmin() {
-  if (!_adminClient) {
-    _adminClient = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    )
-  }
-  return _adminClient
+// PASSO 4: sem service-role do Supabase — o webhook usa o cliente
+// MySQL direto (sem RLS; as queries filtram por account_id).
+function supabaseAdmin(): DbClient {
+  return db;
 }
 
 interface WhatsAppMessage {
@@ -389,7 +382,7 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           phoneNumberId,
           '— inbound message dropped. Resolve duplicates so each number maps to a single account.',
           'Account owners:',
-          configRows.map((r: { account_id: string; user_id: string }) => `${r.account_id} (admin ${r.user_id})`)
+          configRows.map((r) => `${r.account_id} (admin ${r.user_id})`)
         )
         continue
       }
@@ -466,9 +459,9 @@ async function handleStatusUpdate(
   // endpoint can't delay the broadcast_recipients update.
 
   // 2) Mirror onto broadcast_recipients via whatsapp_message_id
-  //    (added in migration 003). The aggregate trigger on
-  //    broadcast_recipients re-derives the parent broadcast's
-  //    sent/delivered/read/failed counts automatically.
+  //    (added in migration 003). O ajuste incremental dos
+  //    contadores do `broadcasts` pai (ex-trigger 003/005) acontece
+  //    dentro de `applyBroadcastRecipientStatus`.
   await applyBroadcastRecipientStatus(supabaseAdmin(), {
     whatsappMessageId: status.id,
     status: status.status,
@@ -636,6 +629,7 @@ async function processMessage(
   )
   if (!convResult) return
   const conversation = convResult.conversation
+  if (!conversation) return
 
   // Emit conversation.created as soon as the thread is opened — BEFORE
   // the reaction short-circuit below — so a conversation first opened by
@@ -774,7 +768,10 @@ async function processMessage(
 
   const isFirstInboundMessage = await claimFirstInboundMessage(
     supabaseAdmin(),
-    conversation,
+    {
+      id: conversation.id as string,
+      first_inbound_at: (conversation.first_inbound_at ?? null) as string | null,
+    },
     receivedAt
   )
 
@@ -801,11 +798,14 @@ async function processMessage(
   // separate conditional statement rather than a `status` field on the
   // update above so the write can be gated on the row's CURRENT status in
   // SQL — see the helper for why that matters.
-  await reopenClosedConversation(supabaseAdmin(), conversation)
+  await reopenClosedConversation(supabaseAdmin(), {
+    id: conversation.id as string,
+    status: (conversation.status ?? null) as string | null,
+  })
 
   // If this contact was a recent broadcast recipient, flag the reply
-  // so the broadcast's `replied_count` advances (via the aggregate
-  // trigger installed in migration 003).
+  // so the broadcast's `replied_count` advances (via the incremental
+  // bump in `flagBroadcastReply`, ex-trigger 003/005).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
 
   // ============================================================
@@ -995,11 +995,13 @@ async function parseMessageContent(
   // why images showed up as empty bubbles in the inbox.
   //
   // Beyond verifying, this is where inbound media gets COPIED into the
-  // `chat-media` bucket (issue #466). Meta deletes media ~30 days after
-  // receipt, so the `/api/whatsapp/media/<id>` proxy URL we used to
-  // store is a pointer with an expiry date on it — every inbound
-  // attachment silently became "Photo unavailable" a month later.
-  // Mirroring stores a durable public URL instead.
+  // local `chat-media` folder (issue #466, passo 5 da adaptação
+  // MySQL). Meta deletes media ~30 days after receipt, so the
+  // `/api/whatsapp/media/<id>` proxy URL we used to store is a pointer
+  // with an expiry date on it — every inbound attachment silently
+  // became "Photo unavailable" a month later. Mirroring stores a
+  // durable URL (`/api/media/chat-media/...`, servida autenticada)
+  // instead.
   //
   // The mirror is strictly best-effort. `mirrorInboundMedia` swallows
   // its own failures and returns null, and we fall back to the proxy
@@ -1015,7 +1017,6 @@ async function parseMessageContent(
 
       if (mirror) {
         const mirrored = await mirrorInboundMedia({
-          storage: supabaseAdmin().storage,
           accountId: mirror.accountId,
           mediaId,
           downloadUrl: info.url,

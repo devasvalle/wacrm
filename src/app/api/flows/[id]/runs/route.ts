@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/session/server'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('Api')

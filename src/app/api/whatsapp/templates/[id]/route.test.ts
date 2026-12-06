@@ -32,52 +32,55 @@ let templateRow: Record<string, unknown> = TEMPLATE
 const templateUpdates: Record<string, unknown>[] = []
 let templateDeletes = 0
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: callerRole },
-            error: null,
-          }
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null }
-        case 'message_templates':
-          return { data: templateRow, error: null }
-        case 'whatsapp_config':
-          return {
-            data: {
-              id: 'cfg-1',
-              account_id: 'acct-1',
-              phone_number_id: 'PNID-1',
-              waba_id: 'WABA-1',
-              access_token: 'enc-token',
-            },
-            error: null,
-          }
-        default:
-          return { data: null, error: null }
-      }
+// Builder de tabela compartilhado pelo cliente de sessão e pelo `db`
+// do query-builder (passo 4: a rota lê/escreve via o `db` do módulo).
+function buildTableMock(table: string) {
+  const result = () => {
+    switch (table) {
+      case 'profiles':
+        return {
+          data: { account_id: 'acct-1', account_role: callerRole },
+          error: null,
+        }
+      case 'accounts':
+        return { data: { id: 'acct-1', name: 'Acme' }, error: null }
+      case 'message_templates':
+        return { data: templateRow, error: null }
+      case 'whatsapp_config':
+        return {
+          data: {
+            id: 'cfg-1',
+            account_id: 'acct-1',
+            phone_number_id: 'PNID-1',
+            waba_id: 'WABA-1',
+            access_token: 'enc-token',
+          },
+          error: null,
+        }
+      default:
+        return { data: null, error: null }
     }
-
-    const b: Record<string, unknown> = {}
-    const chain = () => b
-    for (const m of ['select', 'eq', 'in', 'order', 'limit']) b[m] = vi.fn(chain)
-    b.update = vi.fn((patch: Record<string, unknown>) => {
-      if (table === 'message_templates') templateUpdates.push(patch)
-      return b
-    })
-    b.delete = vi.fn(() => {
-      if (table === 'message_templates') templateDeletes += 1
-      return b
-    })
-    b.single = vi.fn(async () => result())
-    b.maybeSingle = vi.fn(async () => result())
-    b.then = (resolve: (v: unknown) => unknown) => resolve(result())
-    return b
   }
 
+  const b: Record<string, unknown> = {}
+  const chain = () => b
+  for (const m of ['select', 'eq', 'in', 'order', 'limit']) b[m] = vi.fn(chain)
+  b.update = vi.fn((patch: Record<string, unknown>) => {
+    if (table === 'message_templates') templateUpdates.push(patch)
+    return b
+  })
+  b.delete = vi.fn(() => {
+    if (table === 'message_templates') templateDeletes += 1
+    return b
+  })
+  b.single = vi.fn(async () => result())
+  b.maybeSingle = vi.fn(async () => result())
+  b.then = (resolve: (v: unknown) => unknown) => resolve(result())
+  return b
+}
+
+function makeSupabaseMock() {
+  const builder = buildTableMock
   return {
     auth: {
       getUser: vi.fn(async () => ({
@@ -91,8 +94,34 @@ function makeSupabaseMock() {
 
 let supabaseMock = makeSupabaseMock()
 
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/session/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
+  // `requireRole` (real) resolve o usuário por aqui.
+  getCurrentUser: vi.fn(async () => ({ id: 'user-1', email: 'u@example.com' })),
+}))
+
+// Passo 4 (MySQL): `requireRole` continua real — só as leituras SQL
+// diretas que ele faz (`queryOne` em @/lib/db) são mockadas, com o
+// perfil lendo o `callerRole` do teste; a rota lê/escreve via o `db`
+// do query-builder, mockado com o mesmo builder do cliente de sessão.
+vi.mock('@/lib/db', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/db')>('@/lib/db')
+  return {
+    ...actual,
+    queryOne: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM profiles')) {
+        return { account_id: 'acct-1', account_role: callerRole }
+      }
+      if (sql.includes('FROM accounts')) {
+        return { id: 'acct-1', name: 'Acme' }
+      }
+      return null
+    }),
+  }
+})
+
+vi.mock('@/lib/db/query-builder', () => ({
+  db: { from: (table: string) => buildTableMock(table) },
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({

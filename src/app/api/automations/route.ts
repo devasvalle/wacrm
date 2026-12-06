@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { createClient } from '@/lib/session/server'
+import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account'
+import { db } from '@/lib/db/query-builder'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { getTemplate } from '@/lib/automations/templates'
 import { insertSteps, type BuilderStepInput } from '@/lib/automations/steps-tree'
@@ -13,15 +14,19 @@ import { getT } from '@/lib/i18n/translate'
 const t = getT('Api')
 
 export async function GET() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: t('common.unauthorized') }, { status: 401 })
+  let accountId: string
+  try {
+    const ctx = await getCurrentAccount()
+    accountId = ctx.accountId
+  } catch (err) {
+    return toErrorResponse(err)
+  }
 
-  const { data, error } = await supabase
+  // PASSO 4: sem RLS no MySQL, o filtro por conta é explícito.
+  const { data, error } = await db
     .from('automations')
     .select('*')
+    .eq('account_id', accountId)
     .order('created_at', { ascending: false })
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json({ automations: data ?? [] })

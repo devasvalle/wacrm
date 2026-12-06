@@ -12,18 +12,22 @@ vi.mock('@/lib/auth/account', async () => {
       accountId: 'acct-1',
       role: 'viewer',
       account: { id: 'acct-1', name: 'Acme' },
-      supabase: {
-        from: () => {
-          const b: Record<string, unknown> = {}
-          b.select = () => b
-          b.eq = () => b
-          b.maybeSingle = async () => ({ data: storedConfig, error: null })
-          return b
-        },
-      },
     })),
   }
 })
+
+// Passo 4 (MySQL): a rota lê pelo `db` do query-builder.
+vi.mock('@/lib/db/query-builder', () => ({
+  db: {
+    from: () => {
+      const b: Record<string, unknown> = {}
+      b.select = () => b
+      b.eq = () => b
+      b.maybeSingle = async () => ({ data: storedConfig, error: null })
+      return b
+    },
+  },
+}))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: (v: string) => `plain:${v}` }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({

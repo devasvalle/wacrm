@@ -52,7 +52,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { createClient } from '@/lib/supabase/client';
+import { createClient } from '@/lib/session/client';
 import {
   RETRYABLE_PEEK_FAIL_REASONS,
   toPeekResult,
@@ -83,9 +83,10 @@ export default function JoinPage() {
   const tRoles = useTranslations('Settings.roles');
 
   const [peek, setPeek] = useState<PeekResult | null>(null);
-  // Local auth probe — the AuthProvider lives inside the (dashboard)
-  // route group, so it doesn't reach this page. We hit Supabase
-  // directly the same way `/login` and `/signup` do.
+  // Sondagem local de auth — o AuthProvider vive dentro do grupo
+  // de rotas (dashboard), então não alcança esta página. Perguntamos
+  // ao servidor quem está conectado (GET /api/auth/me), como /login
+  // e /signup fazem através do cliente de sessão.
   const [authedUserId, setAuthedUserId] = useState<string | null | undefined>(
     undefined, // undefined = unknown / still loading; null = signed out
   );

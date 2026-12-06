@@ -16,6 +16,8 @@ let existingConversation: Record<string, unknown> | null = null
 let contactRow: Record<string, unknown> | null = null
 // The caller's role, as `requireRole` reads it off the profile. Sending
 // requires 'agent'; 'viewer' must be refused before anything reaches Meta.
+// Hoisted para o mock de `@/lib/auth/account` ler o valor atual.
+const roleState = vi.hoisted(() => ({ role: 'admin' }))
 let callerRole: string = 'admin'
 // A conversation created during the request becomes retrievable by id —
 // the shared send core re-loads the conversation (with its contact) from
@@ -40,7 +42,7 @@ function makeSupabaseMock() {
       switch (table) {
         case 'profiles':
           return {
-            data: { account_id: 'acct-1', account_role: callerRole },
+            data: { account_id: 'acct-1', account_role: roleState.role },
             error: null,
           }
         case 'accounts':
@@ -139,7 +141,27 @@ function makeSupabaseMock() {
 
 let supabaseMock = makeSupabaseMock()
 
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/auth/account', () => {
+  const order = ['viewer', 'agent', 'admin', 'owner']
+  return {
+    // Passo 4 (MySQL): a rota exige 'agent' via requireRole.
+    requireRole: vi.fn(async (min: string) => {
+      if (order.indexOf(roleState.role) < order.indexOf(min)) {
+        const err = new Error('Forbidden') as Error & { status: number }
+        err.status = 403
+        throw err
+      }
+      return { accountId: 'acct-1', userId: 'user-1', role: roleState.role }
+    }),
+    toErrorResponse: (err: unknown) =>
+      Response.json(
+        { error: err instanceof Error ? err.message : 'error' },
+        { status: (err as { status?: number })?.status ?? 500 },
+      ),
+  }
+})
+
+vi.mock('@/lib/session/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
 }))
 
@@ -200,6 +222,7 @@ describe('POST /api/whatsapp/send — contact_id template path', () => {
     conversationCreatedConcurrently = null
     contactRow = CONTACT
     callerRole = 'admin'
+    roleState.role = 'admin'
     supabaseMock = makeSupabaseMock()
     sendTemplateMessage.mockClear()
   })
@@ -310,6 +333,7 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
     createdConversation = null
     contactRow = CONTACT
     callerRole = 'admin'
+    roleState.role = 'admin'
     supabaseMock = makeSupabaseMock()
     sendTemplateMessage.mockClear()
   })
@@ -325,6 +349,7 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
     // customer still received a real WhatsApp message that RLS could not
     // un-send. The gate has to come before any outbound call.
     callerRole = 'viewer'
+    roleState.role = 'viewer'
 
     const res = await postContactTemplate()
 
@@ -335,6 +360,7 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
 
   it('allows an agent through', async () => {
     callerRole = 'agent'
+    roleState.role = 'agent'
 
     const res = await postContactTemplate()
 

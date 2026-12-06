@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import { NextResponse } from 'next/server'
 import {
   getCurrentAccount,
@@ -19,8 +20,8 @@ const t = getT('Api')
  */
 export async function GET() {
   try {
-    const { supabase, accountId } = await getCurrentAccount()
-    const { data, error } = await supabase
+    const { accountId } = await getCurrentAccount()
+    const { data, error } = await db
       .from('ai_knowledge_documents')
       .select('id, title, updated_at')
       .eq('account_id', accountId)
@@ -46,7 +47,7 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin')
+    const { accountId, userId } = await requireRole('admin')
     const limit = checkRateLimit(`ai-kb:${userId}`, RATE_LIMITS.adminAction)
     if (!limit.success) return rateLimitResponse(limit)
 
@@ -60,7 +61,7 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: doc, error } = await supabase
+    const { data: doc, error } = await db
       .from('ai_knowledge_documents')
       .insert({ account_id: accountId, created_by: userId, title, content })
       .select('id')
@@ -74,13 +75,13 @@ export async function POST(request: Request) {
     }
 
     const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      supabase,
+      db,
       accountId,
     )
     let ingest: IngestResult
     try {
       ingest = await ingestDocument(
-        supabase,
+        db,
         accountId,
         { embeddingsApiKey },
         doc.id,

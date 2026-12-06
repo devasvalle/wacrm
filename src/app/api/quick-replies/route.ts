@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import { NextResponse } from 'next/server'
 import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
@@ -13,9 +14,9 @@ const t = getT('Api')
 
 export async function GET() {
   try {
-    const { supabase } = await getCurrentAccount()
+    const {  } = await getCurrentAccount()
     // RLS (quick_replies_select) scopes to the caller's account.
-    const { data, error } = await supabase
+    const { data, error } = await db
       .from('quick_replies')
       .select('*')
       .order('created_at', { ascending: false })

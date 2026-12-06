@@ -1,69 +1,90 @@
 // ============================================================
 // GET /api/invitations/[token]/peek
 //
-// Public — no auth required. Lets the /join/<token> page render
-// "You're being invited to <Account> as <Role>" before the
-// visitor signs up or signs in.
+// Pública — sem auth. Deixa a página /join/<token> mostrar
+// "Você foi convidado para <Conta> como <Papel>" antes de o
+// visitante criar conta ou entrar.
 //
-// Security model
-//   - Token is in the URL path, not the query, so it doesn't
-//     show up in standard access-log "referer" fields the way a
-//     `?token=` would.
-//   - The plaintext token never crosses the DB boundary — we
-//     hash it in TS first and look up by `token_hash`.
-//   - The peek RPC is SECURITY DEFINER so it bypasses the RLS
-//     that would otherwise block an anonymous SELECT on
-//     `account_invitations`. It returns a fixed-shape JSON
-//     payload that never leaks columns beyond what the join
-//     page renders.
-//   - Per-IP rate limit pinches brute-force enumeration of
-//     tokens. With 256 bits of entropy the enumeration risk is
-//     theoretical, but rate limiting is cheap insurance.
+// PASSO 3 (adaptação MySQL): o RPC `peek_invitation` do Postgres
+// (migration 019) virou SQL direto — mesma lógica, mesmo formato
+// de resposta.
+//
+// Modelo de segurança
+//   - O token vai no caminho da URL, não na query, para não
+//     aparecer em campos "referer" de logs de acesso.
+//   - O token em texto claro nunca cruza a fronteira do banco —
+//     o hash é feito em TS primeiro e a busca é por `token_hash`.
+//   - Rate-limit por IP aperta a enumeração de tokens por força
+//     bruta. Com 256 bits de entropia o risco é teórico, mas o
+//     rate-limit é um seguro barato.
 // ============================================================
 
-import { NextResponse } from "next/server";
+import { NextResponse } from 'next/server';
 
-import { hashInviteToken } from "@/lib/auth/invitations";
+import { hashInviteToken } from '@/lib/auth/invitations';
 import {
   checkRateLimit,
   getClientIp,
   rateLimitResponse,
   RATE_LIMITS,
-} from "@/lib/rate-limit";
-import { createClient } from "@/lib/supabase/server";
+} from '@/lib/rate-limit';
+import { queryOne } from '@/lib/db';
 
 export async function GET(
   request: Request,
-  { params }: { params: Promise<{ token: string }> },
+  { params }: { params: Promise<{ token: string }> }
 ) {
-  // Rate-limit by IP first. Returns 429 to a serial bruteforcer
-  // before we ever touch the DB.
+  // Rate-limit por IP primeiro. Devolve 429 a um enumerador em
+  // série antes de sequer tocar no banco.
   const ip = getClientIp(request);
   const limit = checkRateLimit(`peek:${ip}`, RATE_LIMITS.invitationPeek);
   if (!limit.success) return rateLimitResponse(limit);
 
   const { token } = await params;
-  if (!token || typeof token !== "string") {
+  if (!token || typeof token !== 'string') {
     return NextResponse.json(
-      { ok: false, reason: "not_found" },
-      { status: 404 },
+      { ok: false, reason: 'not_found' },
+      { status: 404 }
     );
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.rpc("peek_invitation", {
-    p_token_hash: hashInviteToken(token),
+  let row: {
+    account_name: string;
+    role: string;
+    expires_at: Date;
+    accepted_at: Date | null;
+  } | null;
+  try {
+    row = await queryOne(
+      `SELECT a.name AS account_name, i.role, i.expires_at, i.accepted_at
+         FROM account_invitations i
+         JOIN accounts a ON a.id = i.account_id
+        WHERE i.token_hash = ?
+        LIMIT 1`,
+      [hashInviteToken(token)]
+    );
+  } catch (err) {
+    console.error('[peek] db error:', err);
+    return NextResponse.json(
+      { ok: false, reason: 'server_error' },
+      { status: 500 }
+    );
+  }
+
+  if (!row) {
+    return NextResponse.json({ ok: false, reason: 'not_found' });
+  }
+  if (row.accepted_at) {
+    return NextResponse.json({ ok: false, reason: 'used' });
+  }
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    return NextResponse.json({ ok: false, reason: 'expired' });
+  }
+
+  return NextResponse.json({
+    ok: true,
+    account_name: row.account_name,
+    role: row.role,
+    expires_at: new Date(row.expires_at).toISOString(),
   });
-
-  if (error) {
-    console.error("[peek] rpc error:", error);
-    return NextResponse.json(
-      { ok: false, reason: "server_error" },
-      { status: 500 },
-    );
-  }
-
-  // The RPC always returns a json object — either ok:true with
-  // metadata or ok:false with a reason. Forward verbatim.
-  return NextResponse.json(data);
 }

@@ -24,6 +24,7 @@ vi.mock('@/lib/api/v1/contacts', async (importOriginal) => ({
 }));
 
 import { POST } from './route';
+import { db } from '@/lib/db/query-builder';
 
 function createRequest(body: unknown) {
   return new Request('https://x.test/api/v1/contacts', {
@@ -45,7 +46,7 @@ describe('POST /api/v1/contacts tags', () => {
 
     expect(res.status).toBe(200);
     expect(mocks.addContactTags).toHaveBeenCalledWith(
-      {},
+      db,
       'account-1',
       'owner-1',
       'c1',
@@ -61,7 +62,7 @@ describe('POST /api/v1/contacts tags', () => {
 
     expect(res.status).toBe(201);
     expect(mocks.setContactTags).toHaveBeenCalledWith(
-      {},
+      db,
       'account-1',
       'owner-1',
       'c2',

@@ -2,27 +2,31 @@ import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ eqCalls: [] as [string, unknown][] }));
 
-function fakeSupabase() {
-  const builder: Record<string, unknown> = {
-    select: () => builder,
-    eq: (column: string, value: unknown) => {
-      mocks.eqCalls.push([column, value]);
-      return builder;
-    },
-    or: () => builder,
-    order: () => builder,
-    limit: () => builder,
-    then: (resolve: (v: { data: unknown[]; error: null }) => void) =>
-      resolve({ data: [], error: null }),
-  };
-  return { from: () => builder };
-}
-
 vi.mock('@/lib/auth/api-context', () => ({
   requireApiKey: vi.fn(async () => ({
-    supabase: fakeSupabase(),
     accountId: 'account-1',
   })),
+}));
+
+// Passo 4 (MySQL): a rota lê pelo `db` do query-builder.
+vi.mock('@/lib/db/query-builder', () => ({
+  db: {
+    from: () => {
+      const builder: Record<string, unknown> = {
+        select: () => builder,
+        eq: (column: string, value: unknown) => {
+          mocks.eqCalls.push([column, value]);
+          return builder;
+        },
+        or: () => builder,
+        order: () => builder,
+        limit: () => builder,
+        then: (resolve: (v: { data: unknown[]; error: null }) => void) =>
+          resolve({ data: [], error: null }),
+      };
+      return builder;
+    },
+  },
 }));
 
 import { GET } from './route';

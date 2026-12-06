@@ -19,20 +19,24 @@ vi.mock('@/lib/auth/account', () => ({
     accountId: 'acc-1',
     userId: 'user-1',
     role: 'admin',
-    supabase: {
-      from: () => ({
-        select: () => ({
-          eq: () => ({
-            maybeSingle: async () => ({ data: h.stored, error: null }),
-          }),
-        }),
-      }),
-    },
   }),
   toErrorResponse: (err: unknown) => ({
     body: { error: err instanceof Error ? err.message : 'error' },
     status: 403,
   }),
+}))
+
+// Passo 4 (MySQL): a rota lê pelo `db` do query-builder.
+vi.mock('@/lib/db/query-builder', () => ({
+  db: {
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({ data: h.stored, error: null }),
+        }),
+      }),
+    }),
+  },
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({

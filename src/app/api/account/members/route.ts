@@ -13,6 +13,7 @@
 // ============================================================
 
 import { NextResponse } from "next/server";
+import { db } from '@/lib/db/query-builder';
 
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
 import { canManageMembers, isAccountRole } from "@/lib/auth/roles";
@@ -36,7 +37,7 @@ export async function GET() {
 
     // RLS on profiles allows reading any row whose account matches
     // the caller's, so this query is naturally account-scoped.
-    const { data, error } = await ctx.supabase
+    const { data, error } = await db
       .from("profiles")
       .select("user_id, full_name, email, avatar_url, account_role, created_at")
       .eq("account_id", ctx.accountId)

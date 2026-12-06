@@ -21,44 +21,57 @@ let storedConfig: Omit<typeof STORED_CONFIG, 'registered_at'> & {
   registered_at: string | null
 } | null = null
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: callerRole },
-            error: null,
-          }
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null }
-        case 'whatsapp_config':
-          return { data: storedConfig, error: null }
-        default:
-          return { data: null, error: null }
-      }
+// Builder de tabela compartilhado pelo cliente de sessão e pelo `db`
+// do query-builder (passo 4: POST/DELETE usam o `db` do módulo).
+function buildTableMock(table: string) {
+  let selectedCols = ''
+  const result = () => {
+    switch (table) {
+      case 'profiles':
+        return {
+          data: { account_id: 'acct-1', account_role: callerRole },
+          error: null,
+        }
+      case 'accounts':
+        return { data: { id: 'acct-1', name: 'Acme' }, error: null }
+      case 'whatsapp_config':
+        // A checagem de conflito (`select('account_id')` + neq) procura
+        // o número em OUTRA conta — o mock só tem a config desta conta,
+        // então nunca há conflito.
+        if (selectedCols === 'account_id') return { data: null, error: null }
+        return { data: storedConfig, error: null }
+      default:
+        return { data: null, error: null }
     }
-
-    const b: Record<string, unknown> = {}
-    const chain = () => b
-    for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(chain)
-    b.insert = vi.fn((row: Record<string, unknown>) => {
-      if (table === 'whatsapp_config') configInserts.push(row)
-      return b
-    })
-    b.update = vi.fn((patch: Record<string, unknown>) => {
-      if (table === 'whatsapp_config') configUpdates.push(patch)
-      return b
-    })
-    b.delete = vi.fn(() => {
-      if (table === 'whatsapp_config') configDeletes += 1
-      return b
-    })
-    b.single = vi.fn(async () => result())
-    b.maybeSingle = vi.fn(async () => result())
-    b.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null })
-    return b
   }
+
+  const b: Record<string, unknown> = {}
+  const chain = () => b
+  b.select = vi.fn((cols?: string) => {
+    selectedCols = cols ?? ''
+    return b
+  })
+  for (const m of ['eq', 'neq']) b[m] = vi.fn(chain)
+  b.insert = vi.fn((row: Record<string, unknown>) => {
+    if (table === 'whatsapp_config') configInserts.push(row)
+    return b
+  })
+  b.update = vi.fn((patch: Record<string, unknown>) => {
+    if (table === 'whatsapp_config') configUpdates.push(patch)
+    return b
+  })
+  b.delete = vi.fn(() => {
+    if (table === 'whatsapp_config') configDeletes += 1
+    return b
+  })
+  b.single = vi.fn(async () => result())
+  b.maybeSingle = vi.fn(async () => result())
+  b.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null })
+  return b
+}
+
+function makeSupabaseMock() {
+  const builder = buildTableMock
 
   return {
     auth: {
@@ -74,8 +87,42 @@ function makeSupabaseMock() {
 
 let supabaseMock = makeSupabaseMock()
 
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/session/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
+}))
+
+// Passo 4 (MySQL): POST/DELETE exigem 'admin' via requireRole e usam o
+// `db` do módulo (o GET continua no cliente de sessão mockado acima).
+vi.mock('@/lib/auth/account', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/auth/account')>(
+    '@/lib/auth/account',
+  )
+  const order = ['viewer', 'agent', 'admin', 'owner']
+  const ctx = () => ({
+    accountId: 'acct-1',
+    userId: 'user-1',
+    role: callerRole,
+    account: { id: 'acct-1', name: 'Acme' },
+  })
+  return {
+    ...actual,
+    getCurrentAccount: vi.fn(async () => {
+      if (!signedIn) throw new actual.UnauthorizedError()
+      return ctx()
+    }),
+    requireRole: vi.fn(async (min: string) => {
+      if (!signedIn) throw new actual.UnauthorizedError()
+      if (order.indexOf(callerRole) < order.indexOf(min)) {
+        throw new actual.ForbiddenError()
+      }
+      return ctx()
+    }),
+    toErrorResponse: (err: unknown) => actual.toErrorResponse(err),
+  }
+})
+
+vi.mock('@/lib/db/query-builder', () => ({
+  db: { from: (table: string) => buildTableMock(table) },
 }))
 
 const serviceRole = vi.hoisted(() => ({ lookups: 0 }))

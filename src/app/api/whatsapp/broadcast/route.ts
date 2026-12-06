@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
@@ -75,7 +76,7 @@ export async function POST(request: Request) {
     // to arbitrary phone numbers from the account's WhatsApp number.
     // Nothing about that is recoverable after the fact, so the check has
     // to happen here.
-    const { supabase, accountId, userId } = await requireRole('agent')
+    const { accountId, userId } = await requireRole('agent')
 
     // Per-user broadcast budget. Note: this limits how often a user
     // can *start* a campaign, not how many messages go out inside
@@ -123,7 +124,7 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: config, error: configError } = await supabase
+    const { data: config, error: configError } = await db
       .from('whatsapp_config')
       .select('*')
       .eq('account_id', accountId)
@@ -147,7 +148,7 @@ export async function POST(request: Request) {
     // Guard against a malformed local row crashing every send in
     // the loop with the same opaque TypeError — fail loudly once.
     const resolvedTemplate = await resolveTemplateRow(
-      supabase,
+      db,
       accountId,
       template_name,
       template_language,

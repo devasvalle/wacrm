@@ -1,80 +1,56 @@
 // ============================================================
-// GET /auth/callback — where every link Supabase emails on our behalf
-// lands (email confirmation after sign-up, password reset, invite,
-// magic link).
+// GET /auth/callback — onde o link de redefinição de senha que
+// o app emite aterrissa.
 //
-// Before this route existed, the password-reset email pointed here
-// and 404'd (issue #592) — anyone who forgot their password was locked
-// out. Sign-up relied on Supabase's default redirect (the Site URL),
-// which on a mis-configured or self-hosted instance is
-// `http://localhost:3000` (issue #595), and even when correct dropped
-// the user on `/` with an unexchanged `?code=` that the root redirect
-// discarded — so they had to sign in again after verifying.
+// PASSO 3 (adaptação MySQL): não há mais links do Supabase nem
+// troca de código PKCE / OTP. O fluxo é:
 //
-// Flow:
-//   1. `?error=...`         → Supabase already rejected the link
-//                             (expired / used). Send to /login with a
-//                             reason it can explain.
-//   2. `?code=...`          → PKCE exchange (default email templates).
-//      `?token_hash=&type=` → verifyOtp (templates using {{ .TokenHash }}).
-//   3. success              → 303 to the validated `next` path
-//                             (/dashboard, /reset-password, /join/<t>).
-//      failure              → 303 to /login?error=link_invalid.
+//   1. `?token=...` ausente        → 303 para /login?error=link_invalid.
+//   2. token existe, não usado e
+//      dentro da validade (1h)     → 303 para o `next` validado
+//                                     (normalmente /reset-password,
+//                                     com o token na query).
+//   3. token vencido / já usado    → 303 para /login?error=link_expired.
+//      token desconhecido          → 303 para /login?error=link_invalid.
 //
-// The session cookies are written by `@supabase/ssr` through the
-// server client's cookie adapter, so the redirected-to page (and the
-// middleware in front of it) sees the user signed in.
+// O token NÃO é consumido aqui — só validado. Quem o consome é
+// POST /api/auth/reset-password, quando a nova senha é gravada.
+// Assim, abrir o link duas vezes antes de trocar a senha ainda
+// funciona, e o erro "link expirado" só aparece quando de fato
+// venceu ou já foi usado.
 //
-// `Location` is emitted as a relative path on purpose — see
-// `relativeRedirect` for the reverse-proxy reasoning.
+// `Location` é emitido como caminho relativo de propósito — ver
+// `relativeRedirect` para o raciocínio sobre reverse proxy.
 // ============================================================
 
-import { createClient } from '@/lib/supabase/server';
 import {
   loginFailurePath,
-  parseEmailLink,
-  parseSupabaseError,
+  parseResetToken,
   relativeRedirect,
   safeNextPath,
 } from '@/lib/auth/callback';
+import { checkPasswordResetToken } from '@/lib/auth/sessions';
 
-// Session exchange is per-request by definition; never prerender.
+// A validação é por requisição, por definição; nunca pré-renderizar.
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const next = safeNextPath(searchParams.get('next'));
 
-  const upstreamError = parseSupabaseError(searchParams);
-  if (upstreamError) {
-    return relativeRedirect(loginFailurePath(upstreamError));
-  }
-
-  const link = parseEmailLink(searchParams);
-  if (!link) {
+  const token = parseResetToken(searchParams);
+  if (!token) {
     return relativeRedirect(loginFailurePath('link_invalid'));
   }
 
-  const supabase = await createClient();
-  const { error } =
-    link.kind === 'code'
-      ? await supabase.auth.exchangeCodeForSession(link.code)
-      : await supabase.auth.verifyOtp({
-          type: link.type,
-          token_hash: link.tokenHash,
-        });
-
-  if (error) {
-    // Most common cause in practice: the PKCE code verifier cookie is
-    // missing because the link was opened in a different browser than
-    // the one that requested it. The email itself was still verified
-    // by Supabase, so /login's message tells the user to just sign in.
-    console.warn('[GET /auth/callback] session exchange failed:', {
-      kind: link.kind,
-      message: error.message,
-    });
-    return relativeRedirect(loginFailurePath('link_invalid'));
+  const check = await checkPasswordResetToken(token);
+  if (!check.ok) {
+    const reason = check.reason === 'invalid' ? 'link_invalid' : 'link_expired';
+    return relativeRedirect(loginFailurePath(reason));
   }
 
-  return relativeRedirect(next);
+  // Repassa o token para /reset-password, que o consome no POST.
+  const destination = new URL(next, 'http://localhost');
+  destination.searchParams.set('token', token);
+  return relativeRedirect(`${destination.pathname}${destination.search}`);
 }

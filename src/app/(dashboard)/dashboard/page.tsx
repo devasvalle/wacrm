@@ -4,15 +4,12 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 
-import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/hooks/use-auth'
 import { useRealtime } from '@/hooks/use-realtime'
 import { Button } from '@/components/ui/button'
-import { loadActivity } from '@/lib/dashboard/queries'
 import type { ActivityItem } from '@/lib/dashboard/types'
 import {
   browserTimeZone,
-  loadOverview,
   needsSetup,
   parseOverviewRange,
   type DashboardOverview,
@@ -59,7 +56,16 @@ function DashboardPageInner() {
 
   const refresh = useCallback((days: OverviewRange) => {
     const request = ++requestRef.current
-    loadOverview(createClient(), days, browserTimeZone())
+    const params = new URLSearchParams({
+      range: String(days),
+      tz: browserTimeZone(),
+    })
+    fetch(`/api/internal/dashboard/overview?${params}`)
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(body?.error ?? 'overview failed')
+        return body as DashboardOverview
+      })
       .then((data) => {
         if (request !== requestRef.current) return
         setOverview(data)
@@ -78,7 +84,12 @@ function DashboardPageInner() {
   }, [range, refresh])
 
   useEffect(() => {
-    loadActivity(createClient(), 50)
+    fetch('/api/internal/dashboard/activity?limit=50')
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(body?.error ?? 'activity failed')
+        return body.activity as ActivityItem[]
+      })
       .then(setActivity)
       .catch((err) => console.error('[dashboard] activity failed:', err))
       .finally(() => setActivityLoading(false))

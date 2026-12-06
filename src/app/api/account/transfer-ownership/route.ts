@@ -19,7 +19,7 @@
 // ============================================================
 
 import { NextResponse } from "next/server";
-import type { PostgrestError } from "@supabase/supabase-js";
+import { db, type DbError } from '@/lib/db/query-builder';
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import {
@@ -31,7 +31,7 @@ import { getT } from "@/lib/i18n/translate";
 
 const t = getT("Api");
 
-function rpcErrorToResponse(err: PostgrestError): NextResponse {
+function rpcErrorToResponse(err: DbError): NextResponse {
   if (err.code === "42501") {
     return NextResponse.json({ error: err.message }, { status: 403 });
   }
@@ -84,7 +84,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { error } = await ctx.supabase.rpc("transfer_account_ownership", {
+    const { error } = await db.rpc("transfer_account_ownership", {
       p_new_owner_user_id: newOwnerUserId,
     });
 

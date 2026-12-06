@@ -1,8 +1,9 @@
+import { db } from '@/lib/db/query-builder';
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/session/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
-import { validateFlowForActivation } from '@/lib/flows/validate'
+import { validateFlowForActivation, type NodeInput } from '@/lib/flows/validate'
 import { MAX_FLOW_TIMEOUT_HOURS } from '@/lib/flows/types'
 import { getT } from '@/lib/i18n/translate'
 
@@ -26,6 +27,8 @@ async function requireOwnership(
   | {
       ok: true
       userId: string
+      accountId: string
+      role: string
       supabase: Awaited<ReturnType<typeof createClient>>
     }
   | { ok: false; status: number; body: { error: string } }
@@ -37,17 +40,33 @@ async function requireOwnership(
   if (!user) {
     return { ok: false, status: 401, body: { error: t('common.unauthorized') } }
   }
-  // RLS scopes this to the caller — a flow owned by another user
-  // returns null (404 below).
+  // PASSO 4: sem RLS no MySQL, a posse é verificada aqui — o flow
+  // tem que pertencer à conta do chamador (perfil → account_id).
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('account_id, account_role')
+    .eq('user_id', user.id)
+    .maybeSingle()
+  const accountId = profile?.account_id as string | undefined
+  if (!accountId) {
+    return { ok: false, status: 404, body: { error: t('common.notFound') } }
+  }
   const { data: flow } = await supabase
     .from('flows')
     .select('id')
     .eq('id', flowId)
+    .eq('account_id', accountId)
     .maybeSingle()
   if (!flow) {
     return { ok: false, status: 404, body: { error: t('common.notFound') } }
   }
-  return { ok: true, userId: user.id, supabase }
+  return {
+    ok: true,
+    userId: user.id,
+    accountId,
+    role: (profile?.account_role as string | undefined) ?? 'member',
+    supabase,
+  }
 }
 
 export async function GET(
@@ -106,6 +125,7 @@ export async function PUT(
 
   const guard = await requireOwnership(id)
   if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+  const { userId, accountId, role, supabase } = guard
 
   const body = (await request.json().catch(() => null)) as PutBody | null
   if (!body) {
@@ -148,7 +168,9 @@ export async function PUT(
     flowPatch.fallback_policy = body.fallback_policy
 
   if (body.nodes !== undefined) {
-    const { error: graphErr } = await guard.supabase.rpc('replace_flow_graph', {
+    const { error: graphErr } = await supabase.rpc('replace_flow_graph', {
+      // PASSO 4: o RPC exige o chamador (sem `auth.uid()` no MySQL).
+      _caller: { userId, accountId, role },
       p_flow_id: id,
       p_nodes: body.nodes.map((n) => ({
         node_key: n.node_key,
@@ -229,7 +251,8 @@ async function validateIfActive(
           ? body.entry_node_id
           : current.entry_node_id,
     },
-    nodes,
+    // Linhas do banco (Record) → entrada tipada do validador.
+    nodes as unknown as NodeInput[],
   )
   return issues.some((i) => i.severity === 'error') ? issues : null
 }

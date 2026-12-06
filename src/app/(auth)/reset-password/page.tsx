@@ -1,123 +1,162 @@
-"use client";
+'use client';
 
 // ============================================================
-// /reset-password — the form the password-reset email leads to.
+// /reset-password — o formulário para onde o link de reset leva.
 //
-// The emailed link lands on /auth/callback, which exchanges it for a
-// session and 303s here. So on arrival the visitor either has a
-// recovery session (show the form) or doesn't (the link was spent,
-// expired, or opened in a browser without the PKCE verifier cookie —
-// say so, with a way to request a new one). Bouncing to /login with
-// no explanation was the locked-out experience issue #592 describes.
+// O link chega em /auth/callback, que valida o token no banco e
+// 303 para cá com `?token=...`. Na chegada, validamos o token
+// via GET /api/auth/reset-password (sem consumi-lo) e mostramos
+// o formulário — ou o estado "expirado", com caminho para pedir
+// um link novo. O POST consome o token ao gravar a nova senha.
 //
-// Not gated by the middleware on purpose: the "expired" state must be
-// reachable signed-out, and a signed-in visitor must not be redirected
-// away from the very page they need.
+// Não é protegida pelo middleware de propósito: o estado
+// "expirado" precisa ser alcançável sem login, e quem já está
+// conectado não deve ser desviado da página de que precisa.
 // ============================================================
 
-import { useEffect, useState } from "react";
-import Link from "next/link";
-import { useTranslations } from "next-intl";
-import { createClient } from "@/lib/supabase/client";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Suspense, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { useTranslations } from 'next-intl';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card";
-import { CheckCircle, KeyRound, Loader2, MailX } from "lucide-react";
+} from '@/components/ui/card';
+import { CheckCircle, KeyRound, Loader2, MailX } from 'lucide-react';
 
-type Status = "checking" | "ready" | "expired" | "done";
+type Status = 'checking' | 'ready' | 'expired' | 'done';
 
+// `useSearchParams` tira o componente da pré-renderização estática
+// sem um limite de Suspense — mesmo padrão de /login.
 export default function ResetPasswordPage() {
-  const t = useTranslations("ResetPasswordPage");
-  const supabase = createClient();
+  return (
+    <Suspense fallback={null}>
+      <ResetPasswordPageInner />
+    </Suspense>
+  );
+}
 
-  const [status, setStatus] = useState<Status>("checking");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
+function ResetPasswordPageInner() {
+  const searchParams = useSearchParams();
+  const token = searchParams.get('token');
+  const t = useTranslations('ResetPasswordPage');
+
+  const [status, setStatus] = useState<Status>(token ? 'checking' : 'expired');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    // The callback wrote the session cookies server-side; the browser
-    // client reads them here. No user → the link didn't yield a session.
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (!cancelled) setStatus(user ? "ready" : "expired");
-    });
+    // Valida o token sem consumi-lo; sem token (ou inválido /
+    // vencido / usado), o link não rende formulário.
+    if (!token) return;
+    fetch(`/api/auth/reset-password?token=${encodeURIComponent(token)}`, {
+      cache: 'no-store',
+    })
+      .then((res) => {
+        if (!cancelled) setStatus(res.ok ? 'ready' : 'expired');
+      })
+      .catch(() => {
+        if (!cancelled) setStatus('expired');
+      });
     return () => {
       cancelled = true;
     };
-  }, [supabase]);
+  }, [token]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (password !== confirmPassword) {
-      setError(t("passwordsMismatch"));
+      setError(t('passwordsMismatch'));
       return;
     }
-    // Same floor as /signup.
+    // Mesmo piso de /signup.
     if (password.length < 6) {
-      setError(t("passwordTooShort"));
+      setError(t('passwordTooShort'));
+      return;
+    }
+    if (!token) {
+      setStatus('expired');
       return;
     }
 
     setSaving(true);
-    const { error } = await supabase.auth.updateUser({ password });
-    setSaving(false);
-
-    if (error) {
-      setError(error.message);
+    let res: Response;
+    try {
+      res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token, password }),
+      });
+    } catch {
+      setError(t('serverUnreachable'));
+      setSaving(false);
       return;
     }
-    setStatus("done");
+    setSaving(false);
+
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      // 410 = o token venceu ou já foi usado entre a validação e o
+      // envio — mostra o estado "expirado" em vez de erro genérico.
+      if (res.status === 410) {
+        setStatus('expired');
+        return;
+      }
+      setError(body.error ?? t('resetFailed'));
+      return;
+    }
+    setStatus('done');
   };
 
-  if (status === "checking") {
+  if (status === 'checking') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background px-4">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="bg-background flex min-h-screen items-center justify-center px-4">
+        <div className="text-muted-foreground flex items-center gap-2 text-sm">
           <Loader2 className="h-4 w-4 animate-spin" />
-          {t("checking")}
+          {t('checking')}
         </div>
       </div>
     );
   }
 
-  if (status === "expired") {
+  if (status === 'expired') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background px-4">
-        <Card className="w-full max-w-md border-border bg-card">
+      <div className="bg-background flex min-h-screen items-center justify-center px-4">
+        <Card className="border-border bg-card w-full max-w-md">
           <CardHeader className="items-center text-center">
             <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/10">
               <MailX className="h-6 w-6 text-amber-400" />
             </div>
-            <CardTitle className="text-xl text-foreground">
-              {t("expiredTitle")}
+            <CardTitle className="text-foreground text-xl">
+              {t('expiredTitle')}
             </CardTitle>
             <CardDescription className="text-muted-foreground">
-              {t("expiredDesc")}
+              {t('expiredDesc')}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <Link href="/forgot-password">
-              <Button className="h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90">
-                {t("requestNewLink")}
+              <Button className="bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-full">
+                {t('requestNewLink')}
               </Button>
             </Link>
             <Link href="/login">
               <Button
                 variant="outline"
-                className="w-full border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="border-border text-muted-foreground hover:bg-muted hover:text-foreground w-full"
               >
-                {t("backToSignIn")}
+                {t('backToSignIn')}
               </Button>
             </Link>
           </CardContent>
@@ -126,34 +165,33 @@ export default function ResetPasswordPage() {
     );
   }
 
-  if (status === "done") {
+  if (status === 'done') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background px-4">
-        <Card className="w-full max-w-md border-border bg-card">
+      <div className="bg-background flex min-h-screen items-center justify-center px-4">
+        <Card className="border-border bg-card w-full max-w-md">
           <CardHeader className="items-center text-center">
-            <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10">
-              <CheckCircle className="h-6 w-6 text-primary" />
+            <div className="bg-primary/10 mb-2 flex h-12 w-12 items-center justify-center rounded-xl">
+              <CheckCircle className="text-primary h-6 w-6" />
             </div>
-            <CardTitle className="text-xl text-foreground">
-              {t("successTitle")}
+            <CardTitle className="text-foreground text-xl">
+              {t('successTitle')}
             </CardTitle>
             <CardDescription className="text-muted-foreground">
-              {t("successDesc")}
+              {t('successDesc')}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <Button
-              className="h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90"
+              className="bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-full"
               onClick={() => {
-                // Full-page navigation, like /login: the middleware
-                // gating /dashboard must see the session cookies on a
-                // fresh top-level request, which a soft router.push
-                // can race (issue #365).
-                // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- deliberate full reload so the auth cookies reach the middleware
-                window.location.href = "/dashboard";
+                // Navegação total, como /login: o middleware que
+                // protege /dashboard precisa ver o cookie de sessão
+                // numa requisição nova de nível superior (issue #365).
+                // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- reload deliberado para os cookies de auth chegarem ao middleware
+                window.location.href = '/login';
               }}
             >
-              {t("continueToDashboard")}
+              {t('backToSignIn')}
             </Button>
           </CardContent>
         </Card>
@@ -162,15 +200,17 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-md border-border bg-card">
+    <div className="bg-background flex min-h-screen items-center justify-center px-4">
+      <Card className="border-border bg-card w-full max-w-md">
         <CardHeader className="items-center text-center">
-          <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10">
-            <KeyRound className="h-6 w-6 text-primary" />
+          <div className="bg-primary/10 mb-2 flex h-12 w-12 items-center justify-center rounded-xl">
+            <KeyRound className="text-primary h-6 w-6" />
           </div>
-          <CardTitle className="text-xl text-foreground">{t("title")}</CardTitle>
+          <CardTitle className="text-foreground text-xl">
+            {t('title')}
+          </CardTitle>
           <CardDescription className="text-muted-foreground">
-            {t("desc")}
+            {t('desc')}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -183,13 +223,13 @@ export default function ResetPasswordPage() {
 
             <div className="flex flex-col gap-2">
               <Label htmlFor="password" className="text-muted-foreground">
-                {t("passwordLabel")}
+                {t('passwordLabel')}
               </Label>
               <Input
                 id="password"
                 type="password"
                 autoComplete="new-password"
-                placeholder={t("passwordPlaceholder")}
+                placeholder={t('passwordPlaceholder')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -198,14 +238,17 @@ export default function ResetPasswordPage() {
             </div>
 
             <div className="flex flex-col gap-2">
-              <Label htmlFor="confirmPassword" className="text-muted-foreground">
-                {t("confirmPasswordLabel")}
+              <Label
+                htmlFor="confirmPassword"
+                className="text-muted-foreground"
+              >
+                {t('confirmPasswordLabel')}
               </Label>
               <Input
                 id="confirmPassword"
                 type="password"
                 autoComplete="new-password"
-                placeholder={t("confirmPasswordPlaceholder")}
+                placeholder={t('confirmPasswordPlaceholder')}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
@@ -216,9 +259,9 @@ export default function ResetPasswordPage() {
             <Button
               type="submit"
               disabled={saving}
-              className="mt-2 h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              className="bg-primary text-primary-foreground hover:bg-primary/90 mt-2 h-10 w-full disabled:opacity-50"
             >
-              {saving ? t("saving") : t("submit")}
+              {saving ? t('saving') : t('submit')}
             </Button>
           </form>
         </CardContent>

@@ -1,8 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { countAudience, type AudienceConfig } from '@/lib/broadcast-audience';
-import { createClient } from '@/lib/supabase/client';
+import type { AudienceConfig } from '@/lib/broadcast-audience';
 import { MessageTemplate } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -50,7 +49,13 @@ export function Step4ScheduleSend({
     async function calculateReach() {
       setLoadingReach(true);
       try {
-        setEstimatedReach((await countAudience(createClient(), audience)) ?? 0);
+        const res = await fetch('/api/internal/broadcast-audience/count', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(audience),
+        });
+        const body = await res.json().catch(() => ({}));
+        setEstimatedReach(res.ok ? (body.count ?? 0) : 0);
       } catch {
         setEstimatedReach(0);
       } finally {

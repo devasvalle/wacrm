@@ -4,6 +4,7 @@
 // ============================================================
 
 import { requireApiKey } from '@/lib/auth/api-context';
+import { db } from '@/lib/db/query-builder';
 import { ok, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { isUuid } from '@/lib/api/v1/pagination';
 import {
@@ -22,7 +23,7 @@ export async function GET(
     const { id } = await params;
     if (!isUuid(id)) return fail('not_found', 'Conversation not found', 404);
 
-    const { data, error } = await ctx.supabase
+    const { data, error } = await db
       .from('conversations')
       .select(CONVERSATION_SELECT)
       .eq('id', id)

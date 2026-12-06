@@ -23,26 +23,37 @@ vi.mock('@/lib/auth/account', () => ({
     accountId: 'acc-1',
     userId: 'user-1',
     role: 'admin',
-    supabase: {
-      from: () => ({
-        select: () => ({
-          eq: () => ({
-            maybeSingle: async () => ({ data: h.stored, error: null }),
-          }),
-        }),
-        update: (patch: Record<string, unknown>) => ({
-          eq: async () => {
-            h.updates.push(patch)
-            return { error: null }
-          },
-        }),
-      }),
-    },
   }),
   toErrorResponse: (err: unknown) => ({
     body: { error: err instanceof Error ? err.message : 'error' },
     status: 403,
   }),
+}))
+
+// Passo 4 (MySQL): a rota lê/escreve pelo `db` do query-builder.
+vi.mock('@/lib/db/query-builder', () => ({
+  db: {
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: h.stored, error: null }),
+          }),
+          maybeSingle: async () => ({ data: h.stored, error: null }),
+        }),
+      }),
+      update: (patch: Record<string, unknown>) => ({
+        eq: async () => {
+          h.updates.push(patch)
+          return { error: null }
+        },
+      }),
+      insert: async () => ({ error: null }),
+      delete: () => ({
+        eq: async () => ({ error: null }),
+      }),
+    }),
+  },
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({

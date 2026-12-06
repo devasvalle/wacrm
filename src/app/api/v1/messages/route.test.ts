@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   resolveConversationByPhone: vi.fn(),
   sendMessageToConversation: vi.fn(),
   dispatchWebhookEvent: vi.fn(),
-  supabase: { __client: true },
 }));
 
 vi.mock('next/server', async (importOriginal) => ({
@@ -17,7 +16,6 @@ vi.mock('next/server', async (importOriginal) => ({
 
 vi.mock('@/lib/auth/api-context', () => ({
   requireApiKey: vi.fn(async () => ({
-    supabase: mocks.supabase,
     accountId: 'account-1',
   })),
 }));
@@ -36,6 +34,7 @@ vi.mock('@/lib/webhooks/deliver', () => ({
 }));
 
 import { POST } from './route';
+import { db } from '@/lib/db/query-builder';
 
 function sendRequest() {
   return new Request('https://x.test/api/v1/messages', {
@@ -70,7 +69,7 @@ describe('POST /api/v1/messages', () => {
     expect(mocks.afterCallbacks).toHaveLength(1);
     await mocks.afterCallbacks[0]();
     expect(mocks.dispatchWebhookEvent).toHaveBeenCalledWith(
-      mocks.supabase,
+      db,
       'account-1',
       'conversation.created',
       { conversation_id: 'cv1', contact_id: 'c1' }

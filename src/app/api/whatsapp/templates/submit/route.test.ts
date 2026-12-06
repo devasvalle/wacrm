@@ -9,45 +9,48 @@ type Write = {
 const writes: Write[] = []
 let existingTemplate: Record<string, unknown> | null = null
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    let write: Write | null = null
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return { data: { account_id: 'acct-1', account_role: 'admin' }, error: null }
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null }
-        case 'whatsapp_config':
-          return { data: { waba_id: 'waba-1', access_token: 'enc' }, error: null }
-        case 'message_templates':
-          return write
-            ? { data: { id: 'tpl-1', ...write.row }, error: null }
-            : { data: existingTemplate, error: null }
-        default:
-          return { data: null, error: null }
-      }
+// Builder de tabela compartilhado pelo cliente de sessão e pelo `db`
+// do query-builder (passo 4: a rota lê/escreve via o `db` do módulo).
+function buildTableMock(table: string) {
+  let write: Write | null = null
+  const result = () => {
+    switch (table) {
+      case 'profiles':
+        return { data: { account_id: 'acct-1', account_role: 'admin' }, error: null }
+      case 'accounts':
+        return { data: { id: 'acct-1', name: 'Acme' }, error: null }
+      case 'whatsapp_config':
+        return { data: { waba_id: 'waba-1', access_token: 'enc' }, error: null }
+      case 'message_templates':
+        return write
+          ? { data: { id: 'tpl-1', ...write.row }, error: null }
+          : { data: existingTemplate, error: null }
+      default:
+        return { data: null, error: null }
     }
-    const b: Record<string, unknown> = {}
-    b.select = vi.fn(() => b)
-    for (const op of ['eq', 'is']) {
-      b[op] = vi.fn((column: string, value: unknown) => {
-        write?.filters.push([op, column, value])
-        return b
-      })
-    }
-    for (const kind of ['insert', 'update'] as const) {
-      b[kind] = vi.fn((row: Record<string, unknown>) => {
-        write = { kind, row, filters: [] }
-        writes.push(write)
-        return b
-      })
-    }
-    b.single = vi.fn(async () => result())
-    b.maybeSingle = vi.fn(async () => result())
-    return b
   }
+  const b: Record<string, unknown> = {}
+  b.select = vi.fn(() => b)
+  for (const op of ['eq', 'is']) {
+    b[op] = vi.fn((column: string, value: unknown) => {
+      write?.filters.push([op, column, value])
+      return b
+    })
+  }
+  for (const kind of ['insert', 'update'] as const) {
+    b[kind] = vi.fn((row: Record<string, unknown>) => {
+      write = { kind, row, filters: [] }
+      writes.push(write)
+      return b
+    })
+  }
+  b.single = vi.fn(async () => result())
+  b.maybeSingle = vi.fn(async () => result())
+  return b
+}
 
+function makeSupabaseMock() {
+  const builder = buildTableMock
   return {
     auth: {
       getUser: vi.fn(async () => ({ data: { user: { id: 'user-1' } }, error: null })),
@@ -58,8 +61,33 @@ function makeSupabaseMock() {
 
 let supabaseMock = makeSupabaseMock()
 
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/session/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
+  // `requireRole` (real) resolve o usuário por aqui.
+  getCurrentUser: vi.fn(async () => ({ id: 'user-1', email: 'u@example.com' })),
+}))
+
+// Passo 4 (MySQL): `requireRole` continua real — só as leituras SQL
+// diretas que ele faz (`queryOne` em @/lib/db) são mockadas; a rota
+// lê/escreve via o `db` do query-builder, mockado com o mesmo builder.
+vi.mock('@/lib/db', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/db')>('@/lib/db')
+  return {
+    ...actual,
+    queryOne: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM profiles')) {
+        return { account_id: 'acct-1', account_role: 'admin' }
+      }
+      if (sql.includes('FROM accounts')) {
+        return { id: 'acct-1', name: 'Acme' }
+      }
+      return null
+    }),
+  }
+})
+
+vi.mock('@/lib/db/query-builder', () => ({
+  db: { from: (table: string) => buildTableMock(table) },
 }))
 
 const submitMessageTemplate = vi.fn()

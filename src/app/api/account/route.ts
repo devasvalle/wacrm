@@ -12,6 +12,7 @@
 // ============================================================
 
 import { NextResponse } from "next/server";
+import { db } from '@/lib/db/query-builder';
 
 import {
   requireRole,
@@ -84,7 +85,7 @@ export async function PATCH(request: Request) {
     // RLS allows this UPDATE because accounts_update requires
     // `is_account_member(id, 'admin')`, and requireRole already
     // guaranteed the caller is admin+.
-    const { data, error } = await ctx.supabase
+    const { data, error } = await db
       .from("accounts")
       .update({ name })
       .eq("id", ctx.accountId)

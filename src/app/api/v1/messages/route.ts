@@ -32,6 +32,7 @@
 // ============================================================
 
 import { after } from 'next/server';
+import { db } from '@/lib/db/query-builder';
 
 import { requireApiKey } from '@/lib/auth/api-context';
 import { ok, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
@@ -102,7 +103,7 @@ export async function POST(request: Request) {
     // steps share `SendMessageError`, so one catch maps the whole
     // pipeline to the envelope.
     const resolved = await resolveConversationByPhone(
-      ctx.supabase,
+      db,
       ctx.accountId,
       to,
       typeof body.name === 'string' ? body.name : null
@@ -110,7 +111,7 @@ export async function POST(request: Request) {
 
     if (resolved.conversationCreated) {
       after(() =>
-        dispatchWebhookEvent(ctx.supabase, ctx.accountId, 'conversation.created', {
+        dispatchWebhookEvent(db, ctx.accountId, 'conversation.created', {
           conversation_id: resolved.conversationId,
           contact_id: resolved.contactId,
         })
@@ -118,7 +119,7 @@ export async function POST(request: Request) {
     }
 
     const result = await sendMessageToConversation(
-      ctx.supabase,
+      db,
       ctx.accountId,
       {
         conversationId: resolved.conversationId,

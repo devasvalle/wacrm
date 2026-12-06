@@ -38,6 +38,7 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit';
 import { getT } from '@/lib/i18n/translate';
+import { db } from '@/lib/db/query-builder';
 
 const t = getT('Api');
 
@@ -54,7 +55,7 @@ export async function POST(
     // Same gate as the batch send endpoint: running a broadcast is a
     // write, and viewers are read-only. Resuming is no different — it
     // puts real messages on real phones.
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requireRole('agent');
 
     const limit = checkRateLimit(
       `broadcast-resume:${userId}`,
@@ -73,7 +74,7 @@ export async function POST(
     // from the same 'pending' rows and message everyone twice — and a
     // WhatsApp message cannot be recalled. The claim is one conditional
     // UPDATE, so exactly one caller wins.
-    const claimed = await claimBroadcastDelivery(supabase, accountId, id);
+    const claimed = await claimBroadcastDelivery(db, accountId, id);
     if (!claimed) {
       return NextResponse.json(
         {
@@ -86,13 +87,13 @@ export async function POST(
     claimedId = id;
 
     const { plan, remaining, unsendable } = await planBroadcastResume(
-      supabase,
+      db,
       accountId,
       id,
       scope
     );
 
-    await markBroadcastSending(supabase, id);
+    await markBroadcastSending(db, id);
     claimedId = null; // ownership passes to the after() block
 
     // Service-role client for the fan-out: it outlives the request, and

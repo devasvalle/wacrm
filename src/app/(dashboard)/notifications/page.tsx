@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { notificationsAccountFilter } from "@/lib/notifications/unread-count";
 import type { Notification } from "@/types";
@@ -36,34 +35,18 @@ export default function NotificationsPage() {
 
   const load = useCallback(async () => {
     if (!accountId) return;
-    const supabase = createClient();
-    const { data, error: fetchErr } = await supabase
-      .from("notifications")
-      .select("*")
-      .eq("account_id", accountId)
-      .order("created_at", { ascending: false })
-      .limit(100);
-    if (fetchErr) {
-      setError(fetchErr.message);
+    const res = await fetch('/api/internal/notifications');
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(body?.error ?? 'Falha ao carregar notificações.');
       return;
     }
-    const rows = (data ?? []) as Notification[];
-    const actorIds = [...new Set(rows.flatMap((row) => row.actor_user_id ? [row.actor_user_id] : []))];
-    const contactIds = [...new Set(rows.flatMap((row) => row.contact_id ? [row.contact_id] : []))];
     // The database stores English notification copy. Resolve the structured
     // references so the UI can translate it while preserving people's names.
-    const [actors, contacts] = await Promise.all([
-      actorIds.length
-        ? supabase.from("profiles").select("user_id, full_name").eq("account_id", accountId).in("user_id", actorIds)
-        : Promise.resolve({ data: [] }),
-      contactIds.length
-        ? supabase.from("contacts").select("id, name, phone").eq("account_id", accountId).in("id", contactIds)
-        : Promise.resolve({ data: [] }),
-    ]);
-    setActorNames(Object.fromEntries((actors.data ?? []).map((row) => [row.user_id, row.full_name?.trim() || ""])));
-    setContactNames(Object.fromEntries((contacts.data ?? []).map((row) => [row.id, row.name?.trim() || row.phone || ""])));
+    setActorNames(body.actorNames ?? {});
+    setContactNames(body.contactNames ?? {});
     setError(null);
-    setNotifications(rows);
+    setNotifications((body.notifications ?? []) as Notification[]);
   }, [accountId]);
 
   useEffect(() => {
@@ -71,49 +54,14 @@ export default function NotificationsPage() {
     load();
   }, [load]);
 
-  // Realtime — new assignments appear without a refresh, and a
-  // "mark all read" fired from another tab/device stays in sync here.
+  // PASSO 4: o realtime (Supabase) não existe mais — a lista é
+  // recarregada a cada 60 s (polling fica para o passo 7).
   useEffect(() => {
     if (!accountId) return;
-    const supabase = createClient();
-    const channel = supabase
-      .channel(`notifications-page:${accountId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "notifications",
-          filter: notificationsAccountFilter(accountId),
-        },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            const row = payload.new as Notification;
-            setNotifications((prev) => {
-              if (!prev) return [row];
-              if (prev.some((n) => n.id === row.id)) return prev;
-              return [row, ...prev];
-            });
-            void load();
-          } else if (payload.eventType === "UPDATE") {
-            const row = payload.new as Notification;
-            setNotifications((prev) =>
-              prev?.map((n) => (n.id === row.id ? { ...n, ...row } : n)) ??
-              prev,
-            );
-          } else if (payload.eventType === "DELETE") {
-            const oldRow = payload.old as Partial<Notification>;
-            setNotifications(
-              (prev) => prev?.filter((n) => n.id !== oldRow.id) ?? prev,
-            );
-          }
-        },
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, [accountId, load]);
 
   const markRead = useCallback(
@@ -128,13 +76,10 @@ export default function NotificationsPage() {
               : n,
           ) ?? prev,
       );
-      const supabase = createClient();
-      const { error: updateErr } = await supabase
-        .from("notifications")
-        .update({ read_at: new Date().toISOString() })
-        .eq("id", id)
-        .is("read_at", null);
-      if (updateErr) {
+      const res = await fetch(`/api/internal/notifications/${id}/read`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
         toast.error(t("markReadFailed"));
         load();
       }
@@ -161,17 +106,14 @@ export default function NotificationsPage() {
     setNotifications(
       (prev) => prev?.map((n) => (n.read_at ? n : { ...n, read_at: now })) ?? prev,
     );
-    const supabase = createClient();
-    const { error: updateErr } = await supabase
-      .from("notifications")
-      .update({ read_at: now })
-      .eq("account_id", accountId)
-      .is("read_at", null);
-    setMarkingAll(false);
-    if (updateErr) {
+    const res = await fetch('/api/internal/notifications/read-all', {
+      method: 'POST',
+    });
+    if (!res.ok) {
       toast.error(t("markAllFailed"));
       load();
     }
+    setMarkingAll(false);
   }, [unreadIds.length, accountId, load, t]);
 
   if (error) {

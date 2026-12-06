@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { createClient } from '@/lib/supabase/client';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { useAuth } from '@/hooks/use-auth';
 import { formatCurrency } from '@/lib/currency';
@@ -60,7 +59,6 @@ export function ContactDetailView({
 }: ContactDetailViewProps) {
   const t = useTranslations('Contacts.detailView');
   const locale = useLocale();
-  const supabase = createClient();
   const { accountId, defaultCurrency } = useAuth();
 
   const [contact, setContact] = useState<Contact | null>(null);
@@ -101,98 +99,53 @@ export function ContactDetailView({
   const [deals, setDeals] = useState<Deal[]>([]);
   const [loadingDeals, setLoadingDeals] = useState(false);
 
-  const fetchContact = useCallback(async () => {
+  const fetchAll = useCallback(async () => {
     if (!contactId) return;
     setLoading(true);
-
-    const { data } = await supabase
-      .from('contacts')
-      .select('*')
-      .eq('id', contactId)
-      .single();
-
-    if (data) {
-      setContact(data);
-      setEditName(data.name ?? '');
-      setEditPhone(data.phone);
-      setEditEmail(data.email ?? '');
-      setEditCompany(data.company ?? '');
-    }
-    setLoading(false);
-  }, [contactId, supabase]);
-
-  const fetchTags = useCallback(async () => {
-    if (!contactId) return;
-
-    const [tagsRes, contactTagsRes] = await Promise.all([
-      supabase.from('tags').select('*').order('name'),
-      supabase.from('contact_tags').select('tag_id').eq('contact_id', contactId),
-    ]);
-
-    if (tagsRes.data) setAllTags(tagsRes.data);
-    if (contactTagsRes.data) {
-      setContactTagIds(contactTagsRes.data.map((ct) => ct.tag_id));
-    }
-  }, [contactId, supabase]);
-
-  const fetchNotes = useCallback(async () => {
-    if (!contactId) return;
     setLoadingNotes(true);
-
-    const { data } = await supabase
-      .from('contact_notes')
-      .select('*')
-      .eq('contact_id', contactId)
-      .order('created_at', { ascending: false });
-
-    if (data) setNotes(data);
-    setLoadingNotes(false);
-  }, [contactId, supabase]);
-
-  const fetchCustomFields = useCallback(async () => {
-    if (!contactId) return;
     setLoadingCustom(true);
-
-    const [fieldsRes, valuesRes] = await Promise.all([
-      supabase.from('custom_fields').select('*').order('field_name'),
-      supabase
-        .from('contact_custom_values')
-        .select('*')
-        .eq('contact_id', contactId),
-    ]);
-
-    if (fieldsRes.data) setCustomFields(fieldsRes.data);
-    if (valuesRes.data) {
-      const map: Record<string, string> = {};
-      valuesRes.data.forEach((v) => {
-        map[v.custom_field_id] = v.value ?? '';
-      });
-      setCustomValues(map);
-    }
-    setLoadingCustom(false);
-  }, [contactId, supabase]);
-
-  const fetchDeals = useCallback(async () => {
-    if (!contactId) return;
     setLoadingDeals(true);
-    const { data } = await supabase
-      .from('deals')
-      .select('*, stage:pipeline_stages(*)')
-      .eq('contact_id', contactId)
-      .order('created_at', { ascending: false });
-    setDeals((data ?? []) as Deal[]);
+
+    const res = await fetch(`/api/internal/contacts/${contactId}/detail`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast.error(t('toastLoadFailed'));
+      setLoading(false);
+      setLoadingNotes(false);
+      setLoadingCustom(false);
+      setLoadingDeals(false);
+      return;
+    }
+
+    const contact = body.contact as Contact | undefined;
+    if (contact) {
+      setContact(contact);
+      setEditName(contact.name ?? '');
+      setEditPhone(contact.phone);
+      setEditEmail(contact.email ?? '');
+      setEditCompany(contact.company ?? '');
+    }
+    setAllTags((body.tags ?? []) as Tag[]);
+    setContactTagIds((body.contactTagIds ?? []) as string[]);
+    setNotes((body.notes ?? []) as ContactNote[]);
+    setCustomFields((body.customFields ?? []) as CustomField[]);
+    const map: Record<string, string> = {};
+    for (const v of (body.customValues ?? []) as ContactCustomValue[]) {
+      map[v.custom_field_id] = v.value ?? '';
+    }
+    setCustomValues(map);
+    setDeals((body.deals ?? []) as Deal[]);
+    setLoading(false);
+    setLoadingNotes(false);
+    setLoadingCustom(false);
     setLoadingDeals(false);
-  }, [contactId, supabase]);
+  }, [contactId, t]);
 
   useEffect(() => {
     if (open && contactId) {
-      fetchContact();
-      fetchTags();
-      fetchNotes();
-      fetchCustomFields();
-      fetchDeals();
+      fetchAll();
     }
-  }, [open, contactId, fetchContact, fetchTags, fetchNotes, fetchCustomFields, fetchDeals]);
+  }, [open, contactId, fetchAll]);
 
   async function copyPhone() {
     if (!contact) return;
@@ -218,22 +171,22 @@ export function ContactDetailView({
     }
 
     setSavingDetails(true);
-    const { error } = await supabase
-      .from('contacts')
-      .update({
+    const res = await fetch(`/api/internal/contacts/${contactId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
         name: editName.trim() || null,
         phone: editPhone.trim(),
         email: editEmail.trim() || null,
         company: editCompany.trim() || null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', contactId);
+      }),
+    });
 
-    if (error) {
+    if (!res.ok) {
       toast.error(t('toastUpdateFailed'));
     } else {
       toast.success(t('toastUpdated'));
-      fetchContact();
+      fetchAll();
       onUpdated();
     }
     setSavingDetails(false);
@@ -264,40 +217,29 @@ export function ContactDetailView({
     if (!contactId || !newNote.trim()) return;
     setSavingNote(true);
 
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const user = session?.user;
-    if (!user || !accountId) {
-      toast.error(t('toastNotAuthenticated'));
-      setSavingNote(false);
-      return;
-    }
-
-    const { error } = await supabase.from('contact_notes').insert({
-      contact_id: contactId,
-      account_id: accountId,
-      user_id: user.id,
-      note_text: newNote.trim(),
+    const res = await fetch(`/api/internal/contacts/${contactId}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note_text: newNote.trim() }),
     });
 
-    if (error) {
+    if (!res.ok) {
       toast.error(t('toastNoteAddFailed'));
     } else {
       setNewNote('');
-      fetchNotes();
+      fetchAll();
       toast.success(t('toastNoteAdded'));
     }
     setSavingNote(false);
   }
 
   async function deleteNote(noteId: string) {
-    const { error } = await supabase
-      .from('contact_notes')
-      .delete()
-      .eq('id', noteId);
+    const res = await fetch(
+      `/api/internal/contacts/${contactId}/notes/${noteId}`,
+      { method: 'DELETE' },
+    );
 
-    if (error) {
+    if (!res.ok) {
       toast.error(t('toastNoteDeleteFailed'));
     } else {
       setNotes((prev) => prev.filter((n) => n.id !== noteId));
@@ -315,21 +257,15 @@ export function ContactDetailView({
         customValues
       );
 
-      if (upserts.length > 0) {
-        const { error } = await supabase
-          .from('contact_custom_values')
-          .upsert(upserts, { onConflict: 'contact_id,custom_field_id' });
-        if (error) throw error;
-      }
-
-      if (clearedFieldIds.length > 0) {
-        const { error } = await supabase
-          .from('contact_custom_values')
-          .delete()
-          .eq('contact_id', contactId)
-          .in('custom_field_id', clearedFieldIds);
-        if (error) throw error;
-      }
+      const res = await fetch(
+        `/api/internal/contacts/${contactId}/custom-values`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ upserts, clearedFieldIds }),
+        },
+      );
+      if (!res.ok) throw new Error('save failed');
 
       toast.success(t('toastCustomFieldsSaved'));
     } catch {

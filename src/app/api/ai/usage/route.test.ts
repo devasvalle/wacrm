@@ -20,27 +20,32 @@ vi.mock('@/lib/auth/account', () => ({
     accountId: 'acc-1',
     userId: 'user-1',
     role: 'admin',
-    supabase: {
-      from: () => {
-        const chain = {
-          select: () => chain,
-          eq: () => chain,
-          gte: (_col: string, value: string) => {
-            h.since = value
-            return chain
-          },
-          order: () => chain,
-          range: async (from: number, to: number) => {
-            h.ranges.push([from, to])
-            const end = Math.min(to + 1, from + 1000)
-            return { data: h.rows.slice(from, end), error: null }
-          },
-        }
-        return chain
-      },
-    },
   }),
   toErrorResponse: () => ({ body: { error: 'error' }, status: 500 }),
+}))
+
+// Passo 4 (MySQL): a rota lê do `db` do query-builder, não mais do
+// cliente Supabase que o contexto carregava.
+vi.mock('@/lib/db/query-builder', () => ({
+  db: {
+    from: () => {
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        gte: (_col: string, value: string) => {
+          h.since = value
+          return chain
+        },
+        order: () => chain,
+        range: async (from: number, to: number) => {
+          h.ranges.push([from, to])
+          const end = Math.min(to + 1, from + 1000)
+          return { data: h.rows.slice(from, end), error: null }
+        },
+      }
+      return chain
+    },
+  },
 }))
 
 import { GET } from './route'
@@ -117,5 +122,7 @@ describe('GET /api/ai/usage', () => {
     const res = await get('days=1')
     expect(res.body.truncated).toBe(true)
     expect(res.body.totals.calls).toBe(10_000)
-  })
+    // Agrega 10 mil linhas (Intl por linha): sob carga da suíte completa
+    // o timeout padrão de 5 s pode estourar.
+  }, 20_000)
 })

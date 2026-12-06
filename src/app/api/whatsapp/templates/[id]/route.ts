@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import { NextResponse } from 'next/server'
 import {
   ForbiddenError,
@@ -74,7 +75,7 @@ export async function PATCH(
     }
     // Editing a template pushes a component replacement to Meta before
     // anything is written locally, so the role has to be checked here.
-    const { supabase, accountId, userId } = await requireRole('admin')
+    const { accountId, userId } = await requireRole('admin')
 
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
@@ -88,7 +89,7 @@ export async function PATCH(
 
     // RLS handles ownership, but we need the existing row to read
     // meta_template_id and status — fetch explicitly.
-    const { data: existing, error: lookupErr } = await supabase
+    const { data: existing, error: lookupErr } = await db
       .from('message_templates')
       .select('id, name, status, category, meta_template_id, language')
       .eq('id', id)
@@ -145,7 +146,7 @@ export async function PATCH(
     }
 
     if (!isDryRun()) {
-      const { data: config, error: configError } = await supabase
+      const { data: config, error: configError } = await db
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', accountId)
@@ -180,7 +181,7 @@ export async function PATCH(
         })
       } catch (e) {
         const message = e instanceof Error ? e.message : t('templates.metaEditFailed')
-        await supabase
+        await db
           .from('message_templates')
           .update({
             submission_error: message,
@@ -193,7 +194,7 @@ export async function PATCH(
     }
 
     // Meta accepted the edit — status flips back to PENDING for review.
-    const { data: row, error: updErr } = await supabase
+    const { data: row, error: updErr } = await db
       .from('message_templates')
       .update({
         category: payload.category,
@@ -258,12 +259,12 @@ export async function DELETE(
     }
     // Deleting removes the template on Meta first; same reasoning as
     // the PATCH handler above.
-    const { supabase, accountId, userId } = await requireRole('admin')
+    const { accountId, userId } = await requireRole('admin')
 
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
 
-    const { data: existing, error: lookupErr } = await supabase
+    const { data: existing, error: lookupErr } = await db
       .from('message_templates')
       .select('id, name, meta_template_id')
       .eq('id', id)
@@ -274,7 +275,7 @@ export async function DELETE(
     }
 
     if (existing.meta_template_id && !isDryRun()) {
-      const { data: config, error: configError } = await supabase
+      const { data: config, error: configError } = await db
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', accountId)
@@ -299,7 +300,7 @@ export async function DELETE(
       }
     }
 
-    const { error: delErr } = await supabase
+    const { error: delErr } = await db
       .from('message_templates')
       .delete()
       .eq('id', id)

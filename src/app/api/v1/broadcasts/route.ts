@@ -23,6 +23,7 @@
 // ============================================================
 
 import { after } from 'next/server';
+import { db } from '@/lib/db/query-builder';
 
 import { requireApiKey } from '@/lib/auth/api-context';
 
@@ -59,9 +60,9 @@ export async function POST(request: Request) {
       typeof body.template_name === 'string' ? body.template_name : '';
     const recipients = Array.isArray(body.recipients) ? body.recipients : [];
 
-    const auditUserId = await resolveAuditUserId(ctx.supabase, ctx.accountId);
+    const auditUserId = await resolveAuditUserId(db, ctx.accountId);
 
-    const plan = await createBroadcast(ctx.supabase, ctx.accountId, auditUserId, {
+    const plan = await createBroadcast(db, ctx.accountId, auditUserId, {
       name: typeof body.name === 'string' ? body.name : null,
       templateName,
       templateLanguage:
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
     // Fan out after the response is sent. Uses the same service-role
     // client — no request-scoped auth needed for the Meta calls or
     // the account-scoped row updates.
-    after(() => deliverBroadcast(ctx.supabase, plan));
+    after(() => deliverBroadcast(db, plan));
 
     return ok(
       {

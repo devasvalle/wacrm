@@ -7,6 +7,7 @@
 // ============================================================
 
 import { requireApiKey } from '@/lib/auth/api-context';
+import { db } from '@/lib/db/query-builder';
 import { okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import {
   parseListParams,
@@ -26,7 +27,7 @@ export async function GET(
     const { limit, cursor } = parseListParams(request);
 
     // Gate on account ownership of the conversation first.
-    const { data: conv } = await ctx.supabase
+    const { data: conv } = await db
       .from('conversations')
       .select('id')
       .eq('id', id)
@@ -34,7 +35,7 @@ export async function GET(
       .maybeSingle();
     if (!conv) return fail('not_found', 'Conversation not found', 404);
 
-    let query = ctx.supabase
+    let query = db
       .from('messages')
       .select('*')
       .eq('conversation_id', id)

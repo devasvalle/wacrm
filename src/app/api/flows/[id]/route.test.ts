@@ -16,7 +16,7 @@ vi.mock('@/lib/flows/admin-client', async () => {
   return { supabaseAdmin: () => createFakeDb(h.tables as FakeTables) }
 })
 
-vi.mock('@/lib/supabase/server', async () => {
+vi.mock('@/lib/session/server', async () => {
   const { createFakeDb } = await import('@/lib/flows/fake-db.test-helper')
   return {
     createClient: async () => ({
@@ -40,6 +40,8 @@ const DANGLING_NODES = [
 
 function seed(status: string) {
   h.tables = {
+    // PASSO 4: requireOwnership resolve a conta via profiles.
+    profiles: [{ user_id: 'u-1', account_id: 'acct-1', account_role: 'admin' }],
     flows: [
       {
         id: 'flow-1',
@@ -92,6 +94,8 @@ describe('PUT /api/flows/[id]', () => {
     const res = await put({ nodes: VALID_NODES })
     expect(res.status).toBe(200)
     expect(h.rpc).toHaveBeenCalledWith('replace_flow_graph', {
+      // PASSO 4: o RPC exige o chamador (sem `auth.uid()` no MySQL).
+      _caller: { userId: 'u-1', accountId: 'acct-1', role: 'admin' },
       p_flow_id: 'flow-1',
       p_nodes: VALID_NODES.map((n) => ({ ...n, position_x: 0, position_y: 0 })),
       p_flow: {},
@@ -108,6 +112,7 @@ describe('PUT /api/flows/[id]', () => {
     expect(res.status).toBe(200)
     expect(h.rpc).toHaveBeenCalledTimes(1)
     expect(h.rpc).toHaveBeenCalledWith('replace_flow_graph', {
+      _caller: { userId: 'u-1', accountId: 'acct-1', role: 'admin' },
       p_flow_id: 'flow-1',
       p_nodes: nodes.map((n) => ({ ...n, position_x: 0, position_y: 0 })),
       p_flow: { name: 'Renamed', entry_node_id: 'hello' },

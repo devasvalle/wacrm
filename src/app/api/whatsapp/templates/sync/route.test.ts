@@ -4,61 +4,64 @@ const templateUpdates: { patch: Record<string, unknown>; id: unknown }[] = []
 const templateInserts: Record<string, unknown>[] = []
 let localTemplates: { id: string }[] = []
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    const filters: [string, unknown][] = []
-    let pendingUpdate: Record<string, unknown> | null = null
+// Builder de tabela compartilhado pelo cliente de sessão e pelo `db`
+// do query-builder (passo 4: a rota lê/escreve via o `db` do módulo).
+function buildTableMock(table: string) {
+  const filters: [string, unknown][] = []
+  let pendingUpdate: Record<string, unknown> | null = null
 
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return { data: { account_id: 'acct-1', account_role: 'admin' }, error: null }
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null }
-        case 'whatsapp_config':
-          return {
-            data: { id: 'cfg-1', account_id: 'acct-1', waba_id: 'WABA-1', access_token: 'enc' },
-            error: null,
-          }
-        case 'message_templates':
-          return { data: localTemplates, error: null }
-        default:
-          return { data: null, error: null }
-      }
+  const result = () => {
+    switch (table) {
+      case 'profiles':
+        return { data: { account_id: 'acct-1', account_role: 'admin' }, error: null }
+      case 'accounts':
+        return { data: { id: 'acct-1', name: 'Acme' }, error: null }
+      case 'whatsapp_config':
+        return {
+          data: { id: 'cfg-1', account_id: 'acct-1', waba_id: 'WABA-1', access_token: 'enc' },
+          error: null,
+        }
+      case 'message_templates':
+        return { data: localTemplates, error: null }
+      default:
+        return { data: null, error: null }
     }
-
-    const b: Record<string, unknown> = {}
-    const chain = () => b
-    for (const m of ['select', 'order', 'limit']) b[m] = vi.fn(chain)
-    b.eq = vi.fn((column: string, value: unknown) => {
-      filters.push([column, value])
-      if (pendingUpdate && column === 'id') {
-        templateUpdates.push({ patch: pendingUpdate, id: value })
-      }
-      return b
-    })
-    b.update = vi.fn((patch: Record<string, unknown>) => {
-      pendingUpdate = patch
-      return b
-    })
-    b.insert = vi.fn((row: Record<string, unknown>) => {
-      if (table === 'message_templates') templateInserts.push(row)
-      return b
-    })
-    b.single = vi.fn(async () => result())
-    b.maybeSingle = vi.fn(async () => {
-      if (table === 'message_templates') {
-        return localTemplates.length > 1
-          ? { data: null, error: { message: 'multiple rows returned' } }
-          : { data: localTemplates[0] ?? null, error: null }
-      }
-      return result()
-    })
-    b.then = (resolve: (v: unknown) => unknown) =>
-      resolve(pendingUpdate || table !== 'message_templates' ? { data: null, error: null } : result())
-    return b
   }
 
+  const b: Record<string, unknown> = {}
+  const chain = () => b
+  for (const m of ['select', 'order', 'limit']) b[m] = vi.fn(chain)
+  b.eq = vi.fn((column: string, value: unknown) => {
+    filters.push([column, value])
+    if (pendingUpdate && column === 'id') {
+      templateUpdates.push({ patch: pendingUpdate, id: value })
+    }
+    return b
+  })
+  b.update = vi.fn((patch: Record<string, unknown>) => {
+    pendingUpdate = patch
+    return b
+  })
+  b.insert = vi.fn((row: Record<string, unknown>) => {
+    if (table === 'message_templates') templateInserts.push(row)
+    return b
+  })
+  b.single = vi.fn(async () => result())
+  b.maybeSingle = vi.fn(async () => {
+    if (table === 'message_templates') {
+      return localTemplates.length > 1
+        ? { data: null, error: { message: 'multiple rows returned' } }
+        : { data: localTemplates[0] ?? null, error: null }
+    }
+    return result()
+  })
+  b.then = (resolve: (v: unknown) => unknown) =>
+    resolve(pendingUpdate || table !== 'message_templates' ? { data: null, error: null } : result())
+  return b
+}
+
+function makeSupabaseMock() {
+  const builder = buildTableMock
   return {
     auth: {
       getUser: vi.fn(async () => ({ data: { user: { id: 'syncing-admin' } }, error: null })),
@@ -69,8 +72,33 @@ function makeSupabaseMock() {
 
 let supabaseMock = makeSupabaseMock()
 
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/session/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
+  // `requireRole` (real) resolve o usuário por aqui.
+  getCurrentUser: vi.fn(async () => ({ id: 'syncing-admin', email: 'a@example.com' })),
+}))
+
+// Passo 4 (MySQL): `requireRole` continua real — só as leituras SQL
+// diretas que ele faz (`queryOne` em @/lib/db) são mockadas; a rota
+// lê/escreve via o `db` do query-builder, mockado com o mesmo builder.
+vi.mock('@/lib/db', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/db')>('@/lib/db')
+  return {
+    ...actual,
+    queryOne: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM profiles')) {
+        return { account_id: 'acct-1', account_role: 'admin' }
+      }
+      if (sql.includes('FROM accounts')) {
+        return { id: 'acct-1', name: 'Acme' }
+      }
+      return null
+    }),
+  }
+})
+
+vi.mock('@/lib/db/query-builder', () => ({
+  db: { from: (table: string) => buildTableMock(table) },
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({

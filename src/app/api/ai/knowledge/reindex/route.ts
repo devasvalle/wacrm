@@ -1,3 +1,4 @@
+import { db } from '@/lib/db/query-builder';
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
@@ -18,11 +19,11 @@ const t = getT('Api')
  */
 export async function POST() {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin')
+    const { accountId, userId } = await requireRole('admin')
     const limit = checkRateLimit(`ai-kb-reindex:${userId}`, RATE_LIMITS.adminAction)
     if (!limit.success) return rateLimitResponse(limit)
 
-    const { data: docs, error } = await supabase
+    const { data: docs, error } = await db
       .from('ai_knowledge_documents')
       .select('id, content')
       .eq('account_id', accountId)
@@ -35,7 +36,7 @@ export async function POST() {
     }
 
     const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      supabase,
+      db,
       accountId,
     )
     // The whole point of Reindex is usually to backfill embeddings — so
@@ -59,7 +60,7 @@ export async function POST() {
     const keywordOnly: string[] = []
     for (const doc of docs ?? []) {
       try {
-        const result = await ingestDocument(supabase, accountId, { embeddingsApiKey }, doc.id, doc.content)
+        const result = await ingestDocument(db, accountId, { embeddingsApiKey }, doc.id, doc.content)
         reindexed += 1
         if (result.keywordOnly) {
           keywordOnly.push(doc.id)

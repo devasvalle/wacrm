@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { db, type DbClient } from '@/lib/db/query-builder';
 import {
   ForbiddenError,
   UnauthorizedError,
@@ -66,21 +66,21 @@ function isUnsubmittedDraft(existing: ExistingTemplate) {
 }
 
 async function findExistingTemplate(
-  supabase: SupabaseClient,
+  supabase: DbClient,
   accountId: string,
   payload: TemplatePayload,
 ) {
   return supabase
-    .from('message_templates')
+    .from<ExistingTemplate>('message_templates')
     .select('id, status, meta_template_id')
     .eq('account_id', accountId)
     .eq('name', payload.name)
     .eq('language', payload.language)
-    .maybeSingle<ExistingTemplate>()
+    .maybeSingle()
 }
 
 async function saveTemplateRow(
-  supabase: SupabaseClient,
+  supabase: DbClient,
   existingDraftId: string | null,
   userId: string,
   row: ReturnType<typeof buildTemplateRow>,
@@ -125,7 +125,8 @@ export async function POST(request: Request) {
     // membership, so a viewer or agent could push a template to Meta for
     // approval — an external side effect RLS can't roll back — before the
     // local upsert was refused.
-    const { supabase, accountId, userId } = await requireRole('admin')
+    const { accountId, userId } = await requireRole('admin')
+    const supabase = db
 
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)

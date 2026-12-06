@@ -8,6 +8,7 @@
 // ============================================================
 
 import { requireApiKey } from '@/lib/auth/api-context';
+import { db } from '@/lib/db/query-builder';
 import { ok, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { isUuid } from '@/lib/api/v1/pagination';
 import { normalizeEvents } from '@/lib/webhooks/events';
@@ -26,7 +27,7 @@ export async function GET(
     const { id } = await params;
     if (!isUuid(id)) return fail('not_found', 'Webhook not found', 404);
 
-    const { data, error } = await ctx.supabase
+    const { data, error } = await db
       .from('webhook_endpoints')
       .select(WEBHOOK_PUBLIC_COLUMNS)
       .eq('id', id)
@@ -100,7 +101,7 @@ export async function PATCH(
 
     // Scope the update by account_id so a foreign id touches nothing;
     // the returned row (null when unmatched) drives the 404.
-    const { data, error } = await ctx.supabase
+    const { data, error } = await db
       .from('webhook_endpoints')
       .update(updates)
       .eq('id', id)
@@ -129,7 +130,7 @@ export async function DELETE(
     const { id } = await params;
     if (!isUuid(id)) return fail('not_found', 'Webhook not found', 404);
 
-    const { data, error } = await ctx.supabase
+    const { data, error } = await db
       .from('webhook_endpoints')
       .delete()
       .eq('id', id)

@@ -1,8 +1,6 @@
 'use client';
 
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { countAudience } from '@/lib/broadcast-audience';
 import { parseBroadcastCsv } from '@/lib/broadcast-csv';
 import { CustomField, Tag } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -112,9 +110,9 @@ export function Step2SelectAudience({
     async function fetchTags() {
       setLoadingTags(true);
       try {
-        const supabase = createClient();
-        const { data } = await supabase.from('tags').select('*').order('name');
-        setTags(data ?? []);
+        const res = await fetch('/api/internal/catalog?include=tags');
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) setTags(body.tags ?? []);
       } finally {
         setLoadingTags(false);
       }
@@ -128,12 +126,9 @@ export function Step2SelectAudience({
     async function fetchFields() {
       setLoadingFields(true);
       try {
-        const supabase = createClient();
-        const { data } = await supabase
-          .from('custom_fields')
-          .select('*')
-          .order('field_name');
-        setCustomFields(data ?? []);
+        const res = await fetch('/api/internal/catalog?include=customFields');
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) setCustomFields(body.customFields ?? []);
       } finally {
         setLoadingFields(false);
       }
@@ -147,13 +142,19 @@ export function Step2SelectAudience({
     setLoadingCount(true);
     let count: number | null;
     try {
-      count = await countAudience(createClient(), {
-        type: audience.type,
-        tagIds: audience.tagIds,
-        customField: audience.customField,
-        csvContacts: audience.csvContacts,
-        excludeTagIds: audience.excludeTagIds,
+      const res = await fetch('/api/internal/broadcast-audience/count', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: audience.type,
+          tagIds: audience.tagIds,
+          customField: audience.customField,
+          csvContacts: audience.csvContacts,
+          excludeTagIds: audience.excludeTagIds,
+        }),
       });
+      const body = await res.json().catch(() => ({}));
+      count = res.ok ? (body.count ?? null) : null;
     } catch {
       count = null;
     }

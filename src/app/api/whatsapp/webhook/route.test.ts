@@ -213,25 +213,178 @@ vi.mock('@supabase/supabase-js', () => ({
       h.state.rpcCalls.push({ name, args })
       return Promise.resolve({ data: null, error: null })
     },
-    // Service-role Storage, used by the inbound-media mirror (#466).
-    storage: {
-      from(bucket: string) {
-        return {
-          upload: (
-            path: string,
-            _body: unknown,
-            options: { contentType?: string },
-          ) => {
-            h.state.storageUploads.push({ bucket, path, options })
-            return Promise.resolve({ error: h.state.storageUploadError })
-          },
-          getPublicUrl: (path: string) => ({
-            data: { publicUrl: `https://cdn.test/${bucket}/${path}` },
-          }),
-        }
-      },
-    },
   }),
+}))
+
+// Passo 5: o espelho de mídia inbound escreve na pasta local. O teste
+// finge o módulo de disco (`@/lib/storage/local`) para não tocar no
+// disco de verdade: cada save vira um registro em
+// `h.state.storageUploads` e devolve a URL durável
+// `/api/media/chat-media/...`. `h.state.storageUploadError` faz o
+// save lançar, como um disco com falha faria.
+vi.mock('@/lib/storage/local', () => ({
+  saveLocalFile: async (
+    bucket: string,
+    path: string,
+    _bytes: unknown,
+    contentType: string,
+  ) => {
+    if (h.state.storageUploadError) {
+      throw new Error(h.state.storageUploadError.message)
+    }
+    h.state.storageUploads.push({ bucket, path, options: { contentType } })
+    return { path, url: `/api/media/${bucket}/${path}` }
+  },
+  readLocalFile: async () => null,
+  deleteLocalFile: async () => {},
+}))
+
+
+// ---------------------------------------------------------------------------
+// Passo 4 (MySQL): a rota usa o `db` do query-builder (via
+// `supabaseAdmin()`), não mais o cliente service-role do Supabase. Este
+// mock replica o fake do `@supabase/supabase-js` acima através da
+// interface do query-builder: cadeias planas (cada método devolve o
+// próprio builder) com `single()` / `maybeSingle()` / thenable.
+// O mock do `@supabase/supabase-js` acima fica só para o que ainda
+// importa dele (nada na rota; mantido por compatibilidade).
+// ---------------------------------------------------------------------------
+function buildDbMockTable(table: string) {
+  let op: 'select' | 'insert' | 'update' | 'upsert' | 'delete' | null = null
+  let writeRow: Record<string, unknown> | null = null
+  let writeOptions: unknown = null
+  let selectedCols = ''
+  let inFilter: { column: string; values: unknown[] } | null = null
+
+  const configRow = () => ({
+    id: 'cfg-1',
+    account_id: 'acc-1',
+    user_id: 'user-1',
+    phone_number_id: 'PNID-1',
+    waba_id: 'WABA-1',
+    access_token: 'enc-token',
+    verify_token: 'enc-verify',
+    mirror_inbound_media: h.state.mirrorInboundMedia,
+  })
+
+  // Resultado de uma cadeia aguardada diretamente (forma de array).
+  const result = (): { data: unknown; error: null } => {
+    switch (table) {
+      case 'whatsapp_config':
+        return { data: [configRow()], error: null }
+      case 'conversations':
+        if (op === 'update' && writeRow && 'first_inbound_at' in writeRow) {
+          h.state.firstInboundClaims++
+          const won = h.state.firstInboundUnclaimed
+          h.state.firstInboundUnclaimed = false
+          return { data: won ? [{ id: 'conv-1' }] : [], error: null }
+        }
+        return { data: [h.state.conversation], error: null }
+      case 'broadcast_recipients': {
+        if (op === 'update' && writeRow && inFilter) {
+          const row = h.state.broadcastRecipient
+          const matches =
+            !!row && (inFilter.values as unknown[]).includes(row.status)
+          if (matches) h.state.recipientUpdates.push(writeRow)
+          return { data: matches ? [{ id: row!.id }] : [], error: null }
+        }
+        return { data: [], error: null }
+      }
+      case 'contacts':
+        if (op === 'insert' && writeRow) {
+          return { data: [{ id: 'contact-new', ...writeRow }], error: null }
+        }
+        return { data: null, error: null }
+      case 'messages':
+        if (op === 'upsert') return { data: h.state.messageUpsertResult, error: null }
+        return { data: null, error: null }
+      default:
+        return { data: null, error: null }
+    }
+  }
+
+  // Resultado de `.single()` / `.maybeSingle()` (forma de linha única).
+  const singleResult = (): { data: unknown; error: null } => {
+    switch (table) {
+      case 'contacts':
+        if (op === 'insert' && writeRow) {
+          return { data: { id: 'contact-new', ...writeRow }, error: null }
+        }
+        if (op === 'select') return { data: h.state.contactByWaUserId, error: null }
+        return { data: null, error: null }
+      case 'conversations':
+        if (op === 'insert' && writeRow) {
+          return { data: { ...h.state.conversation, ...writeRow }, error: null }
+        }
+        return { data: h.state.conversation, error: null }
+      case 'messages':
+        if (op === 'select') return { data: h.state.replyContextParent, error: null }
+        return { data: null, error: null }
+      default: {
+        const r = result()
+        const rows = Array.isArray(r.data) ? r.data : []
+        return { data: rows[0] ?? null, error: null }
+      }
+    }
+  }
+
+  const b: Record<string, unknown> = {}
+  b.select = (cols?: string) => {
+    selectedCols = cols ?? ''
+    if (!op) op = 'select'
+    return b
+  }
+  b.eq = (_column: string, value: unknown) => {
+    if (table === 'whatsapp_config') {
+      h.state.whatsappConfigLookups.push({ columns: selectedCols, value })
+    }
+    return b
+  }
+  b.neq = () => b
+  b.is = () => b
+  b.in = (column: string, values: unknown[]) => {
+    inFilter = { column, values }
+    return b
+  }
+  b.order = () => b
+  b.limit = () => b
+  b.insert = (row: Record<string, unknown>) => {
+    op = 'insert'
+    writeRow = row
+    if (table === 'contacts') h.state.contactInserts.push(row)
+    return b
+  }
+  b.update = (patch: Record<string, unknown>) => {
+    op = 'update'
+    writeRow = patch
+    if (table === 'contacts') h.state.contactUpdates.push(patch)
+    return b
+  }
+  b.upsert = (row: Record<string, unknown>, options: unknown) => {
+    op = 'upsert'
+    writeRow = row
+    writeOptions = options
+    if (table === 'messages') h.state.upsertCalls.push({ row, options })
+    return b
+  }
+  b.delete = () => {
+    op = 'delete'
+    return b
+  }
+  b.single = async () => singleResult()
+  b.maybeSingle = async () => singleResult()
+  b.then = (resolve: (v: unknown) => unknown) => resolve(result())
+  return b
+}
+
+vi.mock('@/lib/db/query-builder', () => ({
+  db: {
+    from: (table: string) => buildDbMockTable(table),
+    rpc: (name: string, args: Record<string, unknown>) => {
+      h.state.rpcCalls.push({ name, args })
+      return Promise.resolve({ data: null, error: null })
+    },
+  },
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -574,6 +727,10 @@ describe('inbound webhook: unsupported messages keep Meta’s reason', () => {
   })
 })
 
+// Passo 5: o espelho de mídia inbound escreve na pasta local e a
+// mensagem guarda a URL durável `/api/media/chat-media/...`. A URL
+// proxy da Meta (`/api/whatsapp/media/<id>`) continua sendo o fallback
+// quando o espelho falha ou a conta optou por não espelhar.
 describe('inbound webhook: inbound media is mirrored (#466)', () => {
   const IMAGE_MESSAGE = {
     id: 'wamid.IMG1',
@@ -583,17 +740,20 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
     image: { id: '1234567890123456', mime_type: 'image/jpeg', caption: 'hi' },
   }
 
-  it('stores a durable bucket URL instead of the expiring proxy path', async () => {
+  it('mirrors the image locally and stores the durable URL', async () => {
     await runWebhook(IMAGE_MESSAGE)
 
+    // O espelho gravou no chat-media local e a mensagem guarda a URL
+    // durável — a mídia sobrevive aos ~30 dias de retenção da Meta.
     expect(h.state.storageUploads).toHaveLength(1)
-    expect(h.state.storageUploads[0].bucket).toBe('chat-media')
-    expect(h.state.storageUploads[0].path).toBe(
-      'account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
-    )
+    expect(h.state.storageUploads[0]).toMatchObject({
+      bucket: 'chat-media',
+      path: 'account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+      options: { contentType: 'image/jpeg' },
+    })
     expect(h.state.upsertCalls[0].row).toMatchObject({
       media_url:
-        'https://cdn.test/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+        '/api/media/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
       // Meta's MIME type used to be discarded outright (`void mediaType`).
       media_type: 'image/jpeg',
     })
@@ -650,7 +810,7 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
     })
   })
 
-  it("names the object after a document's own filename", async () => {
+  it("mirrors a document locally, keeping the sender's filename", async () => {
     mockGetMediaUrl.mockResolvedValue({
       url: 'https://lookaside.fbsbx.com/whatsapp/doc',
       mimeType: 'application/pdf',
@@ -674,9 +834,16 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
       },
     })
 
+    // O nome do arquivo do remetente vira o nome do objeto espelhado.
+    expect(h.state.storageUploads).toHaveLength(1)
     expect(h.state.storageUploads[0].path).toBe(
       'account-acc-1/inbound/1234567890123456-invoice.pdf',
     )
+    expect(h.state.upsertCalls[0].row).toMatchObject({
+      media_url:
+        '/api/media/chat-media/account-acc-1/inbound/1234567890123456-invoice.pdf',
+      media_type: 'application/pdf',
+    })
   })
 
   it('does not mirror when the account has opted out', async () => {
@@ -694,12 +861,18 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
     })
   })
 
-  it('mirrors when the column is absent, e.g. a row read before migration 039', async () => {
+  it('mirrors by default when the column is absent', async () => {
     h.state.mirrorInboundMedia = undefined
 
     await runWebhook(IMAGE_MESSAGE)
 
+    // O opt-out continua desligado por padrão (mirror !== false) e o
+    // espelho grava na pasta local.
     expect(h.state.storageUploads).toHaveLength(1)
+    expect(h.state.upsertCalls[0].row).toMatchObject({
+      media_url:
+        '/api/media/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+    })
   })
 
   it('leaves text messages alone', async () => {
