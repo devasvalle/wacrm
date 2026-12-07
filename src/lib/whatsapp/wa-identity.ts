@@ -13,10 +13,12 @@
  *
  * `wa_id` and `from` are simply absent. Keying a contact on the phone
  * alone therefore resolved to the empty string for those senders, and
- * because the account-wide unique index is partial
- * (`WHERE phone_normalized <> ''`) nothing stopped a fresh contact —
- * and a fresh conversation — being created for *every single inbound
- * message* from that person.
+ * because the account-wide unique index tolerates empty phones
+ * (`phone_normalized_unique` is NULL when `phone_normalized` is '';
+ * passo 7, equivalente ao índice parcial `WHERE phone_normalized
+ * <> ''` do Postgres) nothing stopped a fresh contact — and a fresh
+ * conversation — being created for *every single inbound message*
+ * from that person.
  *
  * A BSUID is stable per (user, business portfolio), so it is the
  * better key when present. Phone stays the fallback, and the webhook

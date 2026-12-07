@@ -12,8 +12,9 @@ const t = getT('LibErrors')
 // each chunk at ingest, and embed the query at retrieval. Anthropic has
 // no embeddings endpoint, so this is always OpenAI's — the account
 // supplies a (possibly separate) embeddings key. 1536-dim
-// text-embedding-3-small matches the `vector(1536)` column in
-// migration 030.
+// text-embedding-3-small matches the `embedding` JSON column in
+// `ai_knowledge_chunks` (passo 7 — o MySQL 8 não tem coluna de
+// vetor; a similaridade é calculada em TypeScript).
 // ============================================================
 
 const OPENAI_EMBEDDINGS_URL = 'https://api.openai.com/v1/embeddings'

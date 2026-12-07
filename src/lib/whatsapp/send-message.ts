@@ -42,6 +42,7 @@ import {
 } from '@/lib/whatsapp/phone-utils';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import { applyPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
+import { publishRealtimeMessage } from '@/lib/realtime/hub';
 import type { MessageTemplate } from '@/types';
 import {
   resolveTemplateRow,
@@ -558,6 +559,10 @@ export async function sendMessageToConversation(
       updated_at: new Date().toISOString(),
     })
     .eq('id', conversationId);
+
+  // Realtime (passo 7): a mensagem enviada aparece na hora na
+  // conversa aberta (e na lista, via o evento de mensagem).
+  publishRealtimeMessage(accountId, 'INSERT', { ...messageRecord });
 
   // Pause any active Flow run for this contact — the agent stepping in
   // is the strongest "yield, human is here" signal. Best-effort.

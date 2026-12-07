@@ -32,6 +32,10 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import {
+  publishRealtimeConversation,
+  publishRealtimeMessage,
+} from '@/lib/realtime/hub'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -483,6 +487,12 @@ async function handleStatusUpdate(
         status: status.status,
       }
     )
+    // Realtime (passo 7): a conversa vê o status avançar ao vivo.
+    publishRealtimeMessage(accountId, 'UPDATE', {
+      id: advanced.id,
+      conversation_id: advanced.conversation_id,
+      status: status.status,
+    })
   }
 }
 
@@ -801,6 +811,34 @@ async function processMessage(
   await reopenClosedConversation(supabaseAdmin(), {
     id: conversation.id as string,
     status: (conversation.status ?? null) as string | null,
+  })
+
+  // Realtime (passo 7): publica a mensagem nova e a conversa
+  // atualizada para os navegadores da conta. Best-effort — o
+  // webhook tem que responder 200 à Meta mesmo se publicar falhar.
+  publishRealtimeMessage(accountId, 'INSERT', {
+    id: insertedRows[0].id,
+    conversation_id: conversation.id,
+    sender_type: 'customer',
+    content_type: contentType,
+    content_text: contentText,
+    media_url: mediaUrl,
+    media_type: mediaType,
+    message_id: message.id,
+    status: 'delivered',
+    created_at: receivedAt,
+    reply_to_message_id: replyToInternalId,
+    interactive_reply_id: interactiveReplyId,
+  })
+  const { data: freshConversation } = await supabaseAdmin()
+    .from('conversations')
+    .select(
+      'id, user_id, contact_id, status, assigned_agent_id, last_message_text, last_message_at, unread_count, last_inbound_at, last_reply_at, closed_at, created_at, updated_at',
+    )
+    .eq('id', conversation.id)
+    .maybeSingle()
+  publishRealtimeConversation(accountId, 'UPDATE', {
+    ...(freshConversation ?? conversation),
   })
 
   // If this contact was a recent broadcast recipient, flag the reply

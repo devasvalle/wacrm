@@ -28,9 +28,12 @@
 // `callRpc` abaixo. Funções que devolvem escalar (boolean, UUID,
 // inteiro) devolvem `data` com o escalar, como o PostgREST.
 //
-// Pendente (passo 7): `match_ai_knowledge_semantic` — o MySQL 8
-// não tem coluna de vetor (omitida no schema); devolve erro
-// `SEMANTIC_UNAVAILABLE` e o chamador cai para o FTS.
+// PASSO 7 (07/12/2026): `match_ai_knowledge_semantic` implementado —
+// o embedding vive como JSON em `ai_knowledge_chunks.embedding` e a
+// similaridade de cosseno é calculada em TypeScript
+// (`src/lib/ai/similarity.ts`). Sem pgvector no MySQL 8, não há
+// índice de vetor; a base de conhecimento de uma loja tem poucos
+// chunks, então o scan por conta é barato.
 // ============================================================
 
 import { randomUUID } from 'node:crypto';
@@ -44,6 +47,10 @@ import {
   type DbConnection,
 } from '@/lib/db';
 import { bumpBroadcastCounts, recomputeBroadcastCounts } from './broadcast-counts';
+import {
+  parseVector,
+  topKByCosineSimilarity,
+} from '../ai/similarity';
 import {
   mergeDuplicateContacts,
   mergeDuplicateConversations,
@@ -396,11 +403,38 @@ export async function matchAiKnowledgeFts(
   }));
 }
 
-export async function matchAiKnowledgeSemantic(): Promise<never> {
-  throw new RpcError(
-    'SEMANTIC_UNAVAILABLE',
-    'Busca semântica (vetor) ainda não disponível no MySQL — a coluna embedding foi omitida do schema (passo 7).',
+/**
+ * Busca semântica (migrations 030 / 032) — o equivalente MySQL do
+ * `match_ai_knowledge_semantic` do Postgres.
+ *
+ * O Postgres usava pgvector (`embedding <=> query` com índice HNSW).
+ * Aqui o embedding vive como JSON e a similaridade de cosseno é
+ * calculada em TypeScript: carrega os chunks da conta que têm
+ * embedding e ordena em memória. `distance` é `1 - similaridade`,
+ * igual ao `<=>` (0 = idêntico). Chunks sem embedding ficam fora —
+ * o chamador (`retrieveKnowledge`) completa com o FTS.
+ */
+export async function matchAiKnowledgeSemantic(
+  params: Record<string, unknown>,
+): Promise<{ id: string; content: string; distance: number }[]> {
+  const accountId = String(params.p_account_id ?? '');
+  const k = Math.max(Number(params.p_match_count ?? 5) || 0, 0);
+  const queryEmbedding = parseVector(params.p_query_embedding);
+  if (!accountId || k === 0 || !queryEmbedding) return [];
+  const rows = await query<Row>(
+    `SELECT id, content, embedding FROM ai_knowledge_chunks
+     WHERE account_id = ? AND embedding IS NOT NULL`,
+    [accountId],
   );
+  return topKByCosineSimilarity(
+    queryEmbedding,
+    rows as { id: unknown; content: unknown; embedding: unknown }[],
+    k,
+  ).map(({ row, distance }) => ({
+    id: String(row.id),
+    content: String(row.content),
+    distance,
+  }));
 }
 
 // ------------------------------------------------------------

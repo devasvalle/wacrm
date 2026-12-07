@@ -14,7 +14,9 @@
 --     now() -> CURRENT_TIMESTAMP(6). Colunas updated_at ganham
 --     ON UPDATE CURRENT_TIMESTAMP(6), reproduzindo o trigger do Postgres.
 --   - Coluna gerada phone_normalized (022) traduzida para
---     REGEXP_REPLACE(phone, '[^0-9]', '').
+--     REGEXP_REPLACE(phone, '[^0-9]', ''). A unicidade de telefone por
+--     conta (índice parcial 022) virou a coluna gerada
+--     phone_normalized_unique + UNIQUE INDEX no passo 7 (07/12/2026).
 --   - Tipo ENUM account_role_enum ('owner','admin','agent','viewer') traduzido
 --     para ENUM MySQL.
 --
@@ -36,7 +38,10 @@
 --   - Storage (buckets flow-media, chat-media, avatars): vira pasta local/S3
 --     (passo 5).
 --   - Realtime (publicação supabase_realtime): sem equivalente; usar polling.
---   - pgvector (coluna embedding) e full-text tsvector: busca semântica adiada.
+--   - pgvector (coluna embedding): sem coluna de vetor no MySQL 8 —
+--     o embedding virou JSON em `ai_knowledge_chunks` e a similaridade
+--     de cosseno é calculada em TypeScript (passo 7, 07/12/2026).
+--     Full-text tsvector: o FTS continua com LIKE (passo 4).
 --   - Migrações de dados (INSERT/UPDATE/DELETE de dados existentes): não se
 --     aplicam a um banco novo e vazio.
 --
@@ -155,6 +160,23 @@ CREATE TABLE IF NOT EXISTS `contacts` (
   `updated_at` DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   `account_id` CHAR(36) NOT NULL,
   `phone_normalized` TEXT GENERATED ALWAYS AS (REGEXP_REPLACE(phone, '[^0-9]', '')) STORED,
+  -- PASSO 7 (07/12/2026): unicidade de telefone por conta. O MySQL não
+  -- tem índice parcial (o índice 022 do Postgres, `WHERE
+  -- phone_normalized <> ''`, foi omitido na tradução). O equivalente é
+  -- esta coluna gerada: NULLIF transforma '' em NULL, e o índice
+  -- UNIQUE ignora NULLs — vários contatos sem telefone são permitidos,
+  -- mas dois com o mesmo telefone normalizado na mesma conta, não.
+  -- O código já tratava a violação (isUniqueViolation, ER_DUP_ENTRY)
+  -- como backstop de corrida; agora a trava existe no banco.
+  -- Banco já existente (a coluna não é criada por CREATE TABLE IF NOT
+  -- EXISTS): dedup primeiro (ver MYSQL-ADAPTATION.md, passo 7) e rode:
+  --   ALTER TABLE `contacts` ADD COLUMN `phone_normalized_unique`
+  --     VARCHAR(32) GENERATED ALWAYS AS (NULLIF(`phone_normalized`, ''))
+  --     STORED;
+  --   ALTER TABLE `contacts` ADD UNIQUE INDEX
+  --     `idx_contacts_account_phone_unique` (`account_id`,
+  --     `phone_normalized_unique`);
+  `phone_normalized_unique` VARCHAR(32) GENERATED ALWAYS AS (NULLIF(`phone_normalized`, '')) STORED,
   `wa_user_id` TEXT,
   `wa_parent_user_id` TEXT,
   `wa_username` TEXT,
@@ -888,6 +910,17 @@ CREATE TABLE IF NOT EXISTS `ai_knowledge_chunks` (
   `account_id` CHAR(36) NOT NULL,
   `chunk_index` INT NOT NULL DEFAULT 0,
   `content` TEXT NOT NULL,
+  -- PASSO 7 (07/12/2026): embedding do chunk (OpenAI
+  -- text-embedding-3-small, 1536 dims) guardado como JSON — o MySQL 8
+  -- não tem coluna de vetor (pgvector). A similaridade de cosseno é
+  -- calculada em TypeScript (src/lib/ai/similarity.ts) no RPC
+  -- `match_ai_knowledge_semantic`. Chunks sem embedding (NULL) ficam
+  -- fora da busca semântica e continuam cobertos pelo FTS.
+  -- Banco já existente:
+  --   ALTER TABLE `ai_knowledge_chunks` ADD COLUMN `embedding` JSON NULL;
+  -- Documentos ingeridos antes do passo 7 só ganham embedding quando
+  -- forem re-salvos (o ingest re-embeda o documento inteiro).
+  `embedding` JSON NULL,
   `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   CONSTRAINT `ai_knowledge_chunks_document_id_fkey` FOREIGN KEY (`document_id`) REFERENCES `ai_knowledge_documents` (`id`) ON DELETE CASCADE,
@@ -985,6 +1018,9 @@ CREATE UNIQUE INDEX `message_templates_user_name_language_key` ON `message_templ
 CREATE UNIQUE INDEX `idx_accounts_one_per_owner` ON `accounts` (`owner_user_id`);
 CREATE INDEX `idx_profiles_account_role` ON `profiles` (`account_id`, `account_role`);
 CREATE INDEX `idx_contacts_account` ON `contacts` (`account_id`);
+-- PASSO 7: unicidade de telefone por conta (equivalente ao índice
+-- parcial 022 do Postgres — ver coluna `phone_normalized_unique`).
+CREATE UNIQUE INDEX `idx_contacts_account_phone_unique` ON `contacts` (`account_id`, `phone_normalized_unique`);
 CREATE INDEX `idx_tags_account` ON `tags` (`account_id`);
 CREATE INDEX `idx_custom_fields_account` ON `custom_fields` (`account_id`);
 CREATE INDEX `idx_contact_notes_account` ON `contact_notes` (`account_id`);
@@ -1007,7 +1043,13 @@ CREATE INDEX `webhook_endpoints_account_id_idx` ON `webhook_endpoints` (`account
 CREATE INDEX `ai_knowledge_documents_account_id_idx` ON `ai_knowledge_documents` (`account_id`);
 CREATE INDEX `ai_knowledge_chunks_account_id_idx` ON `ai_knowledge_chunks` (`account_id`);
 CREATE INDEX `ai_knowledge_chunks_document_id_idx` ON `ai_knowledge_chunks` (`document_id`);
-CREATE INDEX `ai_knowledge_chunks_embedding_idx` ON `ai_knowledge_chunks` (`embedding vector_cosine_ops`);
+-- PASSO 7: o índice HNSW do pgvector (`embedding vector_cosine_ops`)
+-- não existe no MySQL 8 — a linha original aqui era sintaxe Postgres
+-- e inválida neste arquivo. Vetores não são indexáveis para busca por
+-- cosseno no MySQL 8; a similaridade é calculada em TypeScript
+-- (src/lib/ai/similarity.ts) sobre os chunks da conta. A base de
+-- conhecimento de uma loja tem poucos chunks, então o scan é barato.
+-- (A linha inválida foi removida em 07/12/2026.)
 CREATE INDEX `idx_ai_usage_log_account_created` ON `ai_usage_log` (`account_id`, `created_at`);
 CREATE INDEX `idx_quick_replies_account` ON `quick_replies` (`account_id`);
 CREATE UNIQUE INDEX `idx_conversations_account_contact` ON `conversations` (`account_id`, `contact_id`);
@@ -1038,10 +1080,10 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- [indice-omitido] 020_account_sharing_followups.sql: índice parcial idx_automations_account_active_trigger em automations omitido — MySQL não tem índice parcial
 -- [indice-omitido] 020_account_sharing_followups.sql: índice parcial idx_flows_account_active em flows omitido — MySQL não tem índice parcial
 -- [drop-constraint-noop] 021_account_default_currency.sql: DROP CONSTRAINT accounts_default_currency_format em accounts — constraint não estava no modelo (provável no-op)
--- [indice-omitido] 022_contact_phone_dedup.sql: índice parcial idx_contacts_account_phone_normalized em contacts omitido — MySQL não tem índice parcial
+-- [passo-7] 022_contact_phone_dedup.sql: índice parcial idx_contacts_account_phone_normalized resolvido — coluna gerada phone_normalized_unique (NULLIF) + UNIQUE INDEX idx_contacts_account_phone_unique (mesma semântica: '' vira NULL e não conflita)
 -- [indice-omitido] 027_notifications.sql: índice parcial idx_notifications_user_unread em notifications omitido — MySQL não tem índice parcial
--- [coluna-omitida] 030_ai_knowledge.sql: tabela ai_knowledge_chunks, coluna fts omitida — full-text tsvector/tsquery (adiado)
--- [coluna-omitida] 030_ai_knowledge.sql: tabela ai_knowledge_chunks, coluna embedding omitida — pgvector vector column (busca semântica adiada)
+-- [coluna-omitida] 030_ai_knowledge.sql: tabela ai_knowledge_chunks, coluna fts omitida — full-text tsvector/tsquery (adiado; FTS em LIKE desde o passo 4)
+-- [passo-7] 030_ai_knowledge.sql: tabela ai_knowledge_chunks, coluna embedding agora JSON NULL (não mais omitida); similaridade de cosseno em TypeScript (src/lib/ai/similarity.ts). A linha CREATE INDEX com sintaxe pgvector (`embedding vector_cosine_ops`) foi removida — era inválida em MySQL.
 -- [indice-omitido] 030_ai_knowledge.sql: índice ai_knowledge_chunks_fts_idx em ai_knowledge_chunks omitido — GIN/full-text Postgres
 -- [indice-omitido] 040_contact_business_scoped_user_id.sql: índice parcial idx_contacts_account_wa_user_id em contacts omitido — MySQL não tem índice parcial
 -- [indice-omitido] 045_automation_wait_for_reply.sql: índice parcial idx_automation_pending_awaiting_reply em automation_pending_executions omitido — MySQL não tem índice parcial

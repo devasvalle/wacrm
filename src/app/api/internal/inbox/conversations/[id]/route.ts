@@ -4,6 +4,7 @@ import { db } from '@/lib/db/query-builder'
 import { conversationClosedAtPatch } from '@/lib/db/closed-at'
 import { CONVERSATION_SELECT } from '@/lib/inbox/conversations'
 import { notifyConversationAssigned } from '@/lib/notifications/assigned'
+import { publishRealtimeConversation } from '@/lib/realtime/hub'
 
 /**
  * GET /api/internal/inbox/conversations/[id] — uma conversa com o
@@ -177,5 +178,9 @@ export async function PATCH(
       actorUserId: userId,
     })
   }
+
+  // Realtime (passo 7): a lista e a conversa aberta veem a mudança
+  // de status/atribuição na hora.
+  publishRealtimeConversation(accountId, 'UPDATE', { ...data })
   return NextResponse.json({ conversation: data })
 }

@@ -233,8 +233,9 @@ passando, 0 falhando** (eram 1760).
   e depois tiveram a mensagem apagada, nem de uploads que nunca
   viraram envio (só o rascunho cancelado no composer é apagado).
   A pasta cresce com o uso — vale monitorar o disco.
-- **Backup:** a pasta `uploads/` precisa entrar no backup do
-  servidor junto com o MySQL; sem ela, as mídias se perdem.
+- **Backup:** FEITO no passo 7 — `scripts/backup.sh` copia o MySQL
+  e a pasta `uploads/` juntos, com manifesto sha256; `scripts/restore.sh`
+  restaura os dois. Ver a seção do passo 7.
 
 ## Passo 6 — Funções do Postgres em TypeScript (FEITO em 06/12/2026)
 
@@ -331,16 +332,135 @@ mortos desde o passo 4 — nada errava, só ficava zerado:
 
 ### O que ficou pendente (fora do passo 6)
 
-- **Busca semântica = passo 7:** `match_ai_knowledge_semantic`
-  continua devolvendo `SEMANTIC_UNAVAILABLE`.
-- **Índice UNIQUE parcial de telefone = passo 7:** o índice
-  `idx_contacts_account_phone_normalized` (022, parcial com
-  `WHERE phone_normalized <> ''`) continua omitido do schema —
-  o MySQL não tem índice parcial. Sem ele, nada impede dois
-  contatos com o mesmo telefone normalizado na mesma conta
-  (o webhook e a importação deduplicam em código, mas sem a
-  trava no banco). O `idx_conversations_account_contact` (036,
-  não-parcial) já está no schema.
+Nada — os dois itens deferidos foram feitos no passo 7:
+
+- **Busca semântica:** `match_ai_knowledge_semantic` implementado
+  (embedding JSON + cosseno em TypeScript).
+- **Índice UNIQUE parcial de telefone:** equivalente implementado
+  com coluna gerada + índice único (`phone_normalized_unique`).
+
+## Passo 7 — Itens deferidos (FEITO em 07/12/2026)
+
+Autorizado pelo Leandro em 07/12/2026. Validação final:
+`npx tsc --noEmit` **0 erros** e `npx vitest run` **1847 testes
+passando, 0 falhando** (eram 1821; +26 novos). Scripts de backup
+validados com `bash -n` e dry-runs (o restore aborta quando o
+hash do manifesto diverge).
+
+### 1. Busca semântica por vetor
+
+O MySQL 8 não tem coluna de vetor nem índice de similaridade
+(pgvector é só Postgres). A alternativa implementada:
+
+- **Coluna:** `ai_knowledge_chunks.embedding` virou `JSON`
+  (1536 dimensões do `text-embedding-3-small`). O que o Postgres
+  guardava como `vector(1536)` o MySQL guarda como JSON — o
+  query builder já faz `JSON.stringify` de arrays, então o
+  `INSERT` não mudou.
+- **Busca:** `matchAiKnowledgeSemantic` (`src/lib/db/rpc.ts`)
+  carrega os chunks da conta que têm embedding e ordena por
+  similaridade de cosseno em TypeScript
+  (`src/lib/ai/similarity.ts`: `parseVector`,
+  `cosineSimilarity`, `topKByCosineSimilarity`). `distance` é
+  `1 - similaridade`, igual ao `<=>` do pgvector (0 = idêntico).
+  Chunks sem embedding ficam fora — o chamador
+  (`retrieveKnowledge`) completa com o FTS.
+- **Custo:** scan por conta sem índice vetorial. Aceitável porque
+  a base de conhecimento de uma loja tem poucos chunks (dezenas
+  a centenas); se um dia tiver milhares, a saída é trocar o
+  banco por um com vetor (MySQL HeatWave, ou um serviço de
+  embeddings) — não dá para indexar vetor no MySQL 8 puro.
+- **Correção no schema:** a linha 1010 tinha sintaxe de índice
+  pgvector (`CREATE INDEX ... (embedding vector_cosine_ops)`),
+  inválida em MySQL desde o passo 2 — substituída por um
+  comentário explicando que não há índice vetorial.
+- **Testes:** `src/lib/ai/similarity.test.ts` (12) e
+  `src/lib/db/semantic.test.ts` (4), com o banco simulado.
+
+### 2. Índice único parcial de telefone por conta
+
+O MySQL não tem índice parcial (`WHERE ...`), mas o efeito é o
+mesmo com coluna gerada:
+
+- **Schema:** `contacts` ganhou `phone_normalized_unique
+  VARCHAR(32) GENERATED ALWAYS AS (NULLIF(phone_normalized, ''))
+  STORED` + `CREATE UNIQUE INDEX idx_contacts_account_phone_unique
+  (account_id, phone_normalized_unique)`. Telefone vazio vira
+  NULL — e NULL não entra no índice único — então contatos sem
+  telefone continuam podendo se repetir, exatamente como o
+  `WHERE phone_normalized <> ''` do Postgres (índice 022).
+- **Sem mudança de código:** `findOrCreateContact` e o webhook já
+  tratam `ER_DUP_ENTRY` como duplicata (`isUniqueViolation`,
+  `src/lib/contacts/dedupe.ts`); a rota `POST /api/internal/contacts`
+  já devolve 409. O índice vira trava no banco sem tocar nas rotas.
+- **Bancos já existentes:** os blocos `ALTER TABLE` estão
+  documentados nos comentários do schema.
+- **Não validado contra MySQL real:** não há MySQL nem Docker
+  nesta VM — conferir o índice na primeira subida contra o banco
+  real (`SHOW CREATE TABLE contacts`).
+
+### 3. Realtime definitivo (SSE)
+
+O Realtime do Supabase não existe no MySQL; o passo 4 deixou um
+stub e as telas recarregavam por fetch. A solução definitiva é
+**Server-Sent Events**, no mesmo formato de evento que o
+Supabase entregava (`{ eventType, new, old }`):
+
+- **Hub:** `src/lib/realtime/hub.ts` — pub/sub em memória por
+  `accountId` (`subscribeRealtime`, `publishRealtime`,
+  `publishRealtimeMessage`, `publishRealtimeConversation`).
+  Publicar nunca trava quem escreve: erro de um assinante só o
+  remove da lista.
+- **Stream:** `GET /api/realtime/stream`
+  (`src/app/api/realtime/stream/route.ts`, `dynamic =
+  'force-dynamic'`) — autentica pela sessão, como as demais rotas
+  internas, e entrega `data: {...}\n\n` com heartbeat de 25 s
+  para proxies não derrubarem a conexão ociosa.
+- **Hook:** `src/hooks/use-realtime.ts` reescrito com
+  `EventSource`, mesma interface de antes (`isConnected`,
+  `unsubscribe`, `onMessageEvent`/`onConversationEvent`) —
+  inbox e dashboard não mudam. `channelName` ficou só por
+  compatibilidade. EventSource reconecta sozinho; cada
+  reconexão dispara o resync que as telas já faziam quando
+  `isConnected` voltava a true.
+- **Quem publica:** webhook inbound (mensagem INSERT + conversa
+  UPDATE com a linha recarregada), webhook de status (mensagem
+  UPDATE por mensagem avançada), `send-message.ts` (mensagem
+  INSERT após o insert) e PATCH de conversa (conversa UPDATE).
+- **Limite conhecido:** o hub é em memória e por instância — o
+  deploy é um container único, então está certo; multi-instância
+  precisaria de um barramento externo (ex.: Redis), fora do escopo.
+- **Testes:** `src/lib/realtime/events.test.ts` (3),
+  `src/lib/realtime/hub.test.ts` (4) e
+  `src/app/api/realtime/stream/route.test.ts` (3, com leitura
+  direta do stream). O padrão do stream segue o guia de
+  streaming do Next.js em
+  `node_modules/next/dist/docs/01-app/02-guides/streaming.md`
+  (chunks codificados com `TextEncoder`).
+
+### 4. Backup do banco + uploads
+
+- **Scripts:** `scripts/backup.sh` e `scripts/restore.sh`
+  (npm: `backup`, `backup:dry-run`, `backup:restore`).
+- **O que copia:** `mysqldump --single-transaction --routines
+  --triggers` do banco inteiro → `mysql.sql`; tar.gz da pasta
+  de uploads (`WACRM_UPLOADS_DIR`, padrão `<projeto>/uploads`)
+  → `uploads.tar.gz`; `manifest.json` com data, arquivos,
+  tamanhos e sha256 de cada artefato.
+- **Onde e quando:** `$BACKUP_DIR/wacrm-AAAAMMDD-HHMMSS`
+  (padrão `<projeto>/backups`; no Docker, montar volume);
+  retenção `$BACKUP_RETENTION_DAYS` (padrão 30). Agendar no
+  cron do servidor (ex.: todo dia às 03h) — o backup é online,
+  não precisa parar o app nem o banco.
+- **Restore:** verifica o sha256 contra o manifesto e aborta
+  se divergir; pede confirmação (a não ser com `--yes`);
+  sobrescreve as tabelas do dump e move a pasta de uploads
+  atual para `uploads.bak-<data>` antes de extrair. Reiniciar
+  o app depois (`docker compose restart app`).
+- **Variáveis** (`.env.local`, ver `.env.local.example`):
+  `BACKUP_DIR` e `BACKUP_RETENTION_DAYS`. A senha do MySQL
+  nunca aparece nos logs nem na linha de comando (vai por
+  `MYSQL_PWD`).
 
 ## Decisões pendentes
 
